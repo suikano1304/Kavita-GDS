@@ -81,7 +81,7 @@ public interface IImageService
     /// <param name="ct"></param>
     /// <returns></returns>
     Task<bool> IsImage(string filePath, CancellationToken ct = default);
-    void UpdateColorScape(IHasCoverImage entity);
+    void UpdateColorScape(IGdsCover entity);
 
     /// <summary>
     /// Downloads an image from the given URL, resizes it, and saves it to the covers directory.

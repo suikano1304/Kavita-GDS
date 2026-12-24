@@ -211,9 +211,6 @@ public class ReaderController(ICacheService cacheService,
         var series = await unitOfWork.SeriesRepository.GetSeriesDtoByIdAsync(dto.SeriesId, UserId, ct);
         if (series == null) return NotFound();
 
-        var publicationStatus = await unitOfWork.SeriesRepository.GetPublicationStatusAsync(dto.SeriesId, ct);
-        if (publicationStatus == null) return NotFound();
-
         var info = new ChapterInfoDto()
         {
             ChapterNumber = dto.ChapterNumber,
@@ -229,7 +226,7 @@ public class ReaderController(ICacheService cacheService,
             Pages = dto.Pages,
             SeriesTotalPages = series.Pages,
             SeriesTotalPagesRead = series.PagesRead,
-            SeriesPublicationStatus = publicationStatus.Value,
+            SeriesPublicationStatus = dto.SeriesPublicationStatus,
             ChapterTitle = dto.ChapterTitle ?? string.Empty,
             Subtitle = string.Empty,
             Title = dto.SeriesName,
@@ -309,7 +306,7 @@ public class ReaderController(ICacheService cacheService,
     public async Task<ActionResult> MarkChapterAsRead(MarkChapterReadDto dto)
     {
         var ct = HttpContext.RequestAborted;
-        var user = await unitOfWork.UserRepository.GetUserByIdAsync(UserId, AppUserIncludes.Progress, HttpContext.RequestAborted);
+        var user = await unitOfWork.UserRepository.GetUserByIdAsync(UserId, ct: HttpContext.RequestAborted);
         if (user == null) return Unauthorized();
 
         if (!await unitOfWork.UserRepository.HasAccessToChapter(UserId, dto.ChapterId, ct)) // TODO: Use [ChapterAccess]?
@@ -347,7 +344,7 @@ public class ReaderController(ICacheService cacheService,
     public async Task<ActionResult> MarkRead(MarkReadDto markReadDto)
     {
         var ct = HttpContext.RequestAborted;
-        var user = await unitOfWork.UserRepository.GetUserByIdAsync(UserId, AppUserIncludes.Progress, ct);
+        var user = await unitOfWork.UserRepository.GetUserByIdAsync(UserId, ct: ct);
         if (user == null) return Unauthorized();
 
         if (!await unitOfWork.UserRepository.HasAccessToSeries(user.Id, markReadDto.SeriesId, ct))
@@ -389,7 +386,7 @@ public class ReaderController(ICacheService cacheService,
     public async Task<ActionResult> MarkUnread(MarkReadDto markReadDto)
     {
         var ct = HttpContext.RequestAborted;
-        var user = await unitOfWork.UserRepository.GetUserByIdAsync(UserId, AppUserIncludes.Progress, ct);
+        var user = await unitOfWork.UserRepository.GetUserByIdAsync(UserId, ct: ct);
         if (user == null) return Unauthorized();
 
         if (!await unitOfWork.UserRepository.HasAccessToSeries(user.Id, markReadDto.SeriesId, ct))
@@ -413,7 +410,7 @@ public class ReaderController(ICacheService cacheService,
     public async Task<ActionResult> MarkVolumeAsUnread(MarkVolumeReadDto markVolumeReadDto)
     {
         var ct = HttpContext.RequestAborted;
-        var user = await unitOfWork.UserRepository.GetUserByIdAsync(UserId, AppUserIncludes.Progress, ct);
+        var user = await unitOfWork.UserRepository.GetUserByIdAsync(UserId, ct: ct);
         if (user == null) return Unauthorized();
 
         if (!await unitOfWork.UserRepository.HasAccessToVolume(user.Id, markVolumeReadDto.VolumeId, ct))
@@ -443,7 +440,7 @@ public class ReaderController(ICacheService cacheService,
     public async Task<ActionResult> MarkVolumeAsRead(MarkVolumeReadDto markVolumeReadDto)
     {
         var ct = HttpContext.RequestAborted;
-        var user = await unitOfWork.UserRepository.GetUserByIdAsync(UserId, AppUserIncludes.Progress, ct);
+        var user = await unitOfWork.UserRepository.GetUserByIdAsync(UserId, ct: ct);
         if (user == null) return Unauthorized();
 
         if (!await unitOfWork.UserRepository.HasAccessToVolume(user.Id, markVolumeReadDto.VolumeId, ct))
@@ -498,13 +495,11 @@ public class ReaderController(ICacheService cacheService,
     public async Task<ActionResult> MarkMultipleAsRead(MarkVolumesReadDto dto)
     {
         var ct = HttpContext.RequestAborted;
-        var user = await unitOfWork.UserRepository.GetUserByIdAsync(UserId, AppUserIncludes.Progress, ct);
+        var user = await unitOfWork.UserRepository.GetUserByIdAsync(UserId, ct: ct);
         if (user == null) return Unauthorized();
 
         if (!await unitOfWork.UserRepository.HasAccessToSeries(user.Id, dto.SeriesId, ct))
             return NotFound();
-
-        user.Progresses ??= [];
 
         var chapterIds = await unitOfWork.VolumeRepository.GetChapterIdsByVolumeIds(dto.SeriesId, dto.VolumeIds, ct);
 
@@ -541,13 +536,11 @@ public class ReaderController(ICacheService cacheService,
     public async Task<ActionResult> MarkMultipleAsUnread(MarkVolumesReadDto dto)
     {
         var ct = HttpContext.RequestAborted;
-        var user = await unitOfWork.UserRepository.GetUserByUsernameAsync(Username!, AppUserIncludes.Progress, ct);
+        var user = await unitOfWork.UserRepository.GetUserByUsernameAsync(Username!, ct: ct);
         if (user == null) return Unauthorized();
 
         if (!await unitOfWork.UserRepository.HasAccessToSeries(UserId, dto.SeriesId, ct))
             return NotFound();
-
-        user.Progresses ??= [];
 
         var chapterIds = await unitOfWork.VolumeRepository.GetChapterIdsByVolumeIds(dto.SeriesId, dto.VolumeIds, ct);
         chapterIds.AddRange(await unitOfWork.ChapterRepository.GetChapterIdsInSeries(dto.SeriesId, dto.ChapterIds, ct));
@@ -575,13 +568,11 @@ public class ReaderController(ICacheService cacheService,
     public async Task<ActionResult> MarkMultipleSeriesAsRead(MarkMultipleSeriesAsReadDto dto)
     {
         var ct = HttpContext.RequestAborted;
-        var user = await unitOfWork.UserRepository.GetUserByUsernameAsync(Username!, AppUserIncludes.Progress, ct);
+        var user = await unitOfWork.UserRepository.GetUserByUsernameAsync(Username!, ct: ct);
         if (user == null) return Unauthorized();
 
         if (!await unitOfWork.UserRepository.HasAccessToSeries(UserId, dto.SeriesIds, ct))
             return NotFound();
-
-        user.Progresses ??= [];
 
         Dictionary<int, Dictionary<int, int>> progressDictionaries = [];
 
@@ -594,10 +585,11 @@ public class ReaderController(ICacheService cacheService,
             }
         }
 
-        var volumes = await unitOfWork.VolumeRepository.GetVolumesForSeriesAsync(dto.SeriesIds.ToArray(), true, ct);
-        foreach (var volume in volumes)
+        var volumes = await unitOfWork.VolumeRepository.GetVolumesForSeriesIdsAsync(dto.SeriesIds.ToArray(), true, ct);
+        foreach (var g in volumes.GroupBy(v => v.SeriesId))
         {
-            await readerService.MarkChaptersAsRead(user, volume.SeriesId, volume.Chapters, ct);
+            var chapters = g.SelectMany(v => v.Chapters).ToList();
+            await readerService.MarkChaptersAsRead(user, g.Key, chapters, ct);
         }
 
         if (!await unitOfWork.CommitAsync(ct)) return BadRequest(await localizationService.TranslateAsync(UserId, "generic-read-progress"));
@@ -625,18 +617,17 @@ public class ReaderController(ICacheService cacheService,
     public async Task<ActionResult> MarkMultipleSeriesAsUnread(MarkMultipleSeriesAsReadDto dto)
     {
         var ct = HttpContext.RequestAborted;
-        var user = await unitOfWork.UserRepository.GetUserByUsernameAsync(Username!, AppUserIncludes.Progress, ct);
+        var user = await unitOfWork.UserRepository.GetUserByUsernameAsync(Username!, ct: ct);
         if (user == null) return Unauthorized();
 
         if (!await unitOfWork.UserRepository.HasAccessToSeries(UserId, dto.SeriesIds, ct))
             return NotFound();
 
-        user.Progresses ??= [];
-
-        var volumes = await unitOfWork.VolumeRepository.GetVolumesForSeriesAsync(dto.SeriesIds.ToArray(), true, ct);
-        foreach (var volume in volumes)
+        var volumes = await unitOfWork.VolumeRepository.GetVolumesForSeriesIdsAsync(dto.SeriesIds.ToArray(), true, ct);
+        foreach (var g in volumes.GroupBy(v => v.SeriesId))
         {
-            await readerService.MarkChaptersAsUnread(user, volume.SeriesId, volume.Chapters, ct);
+            var chapters = g.SelectMany(v => v.Chapters).ToList();
+            await readerService.MarkChaptersAsUnread(user, g.Key, chapters, ct);
         }
 
         if (await unitOfWork.CommitAsync(ct))
@@ -758,30 +749,8 @@ public class ReaderController(ICacheService cacheService,
         if (user == null) return Unauthorized();
         if (user.Bookmarks.Count == 0) return Ok(await localizationService.TranslateAsync(UserId, "nothing-to-do"));
 
-        try
-        {
-            var bookmarksToRemove = user.Bookmarks.Where(bmk => bmk.SeriesId == dto.SeriesId).ToList();
-            user.Bookmarks = user.Bookmarks.Where(bmk => bmk.SeriesId != dto.SeriesId).ToList();
-            unitOfWork.UserRepository.Update(user);
-
-            if (!unitOfWork.HasChanges() || await unitOfWork.CommitAsync(ct))
-            {
-                try
-                {
-                    await bookmarkService.DeleteBookmarkFiles(bookmarksToRemove, ct);
-                }
-                catch (Exception ex)
-                {
-                    logger.LogError(ex, "There was an issue cleaning up old bookmarks");
-                }
-                return Ok();
-            }
-        }
-        catch (Exception ex)
-        {
-            logger.LogError(ex, "There was an exception when trying to clear bookmarks");
-            await unitOfWork.RollbackAsync(ct);
-        }
+        var bookmarksToRemove = user.Bookmarks.Where(bmk => bmk.SeriesId == dto.SeriesId).ToList();
+        if (await bookmarkService.RemoveBookmarksAsync(bookmarksToRemove, ct)) return Ok();
 
         return BadRequest(await localizationService.TranslateAsync(UserId, "generic-clear-bookmarks"));
     }
@@ -799,27 +768,8 @@ public class ReaderController(ICacheService cacheService,
         if (user == null) return Unauthorized();
         if (user.Bookmarks.Count == 0) return Ok(await localizationService.TranslateAsync(UserId, "nothing-to-do"));
 
-        try
-        {
-            foreach (var seriesId in dto.SeriesIds)
-            {
-                var bookmarksToRemove = user.Bookmarks.Where(bmk => bmk.SeriesId == seriesId).ToList();
-                user.Bookmarks = user.Bookmarks.Where(bmk => bmk.SeriesId != seriesId).ToList();
-                unitOfWork.UserRepository.Update(user);
-                await bookmarkService.DeleteBookmarkFiles(bookmarksToRemove, ct);
-            }
-
-
-            if (!unitOfWork.HasChanges() || await unitOfWork.CommitAsync(ct))
-            {
-                return Ok();
-            }
-        }
-        catch (Exception ex)
-        {
-            logger.LogError(ex, "There was an exception when trying to clear bookmarks");
-            await unitOfWork.RollbackAsync(ct);
-        }
+        var bookmarksToRemove = user.Bookmarks.Where(bmk => dto.SeriesIds.Contains(bmk.SeriesId)).ToList();
+        if (await bookmarkService.RemoveBookmarksAsync(bookmarksToRemove, ct)) return Ok();
 
         return BadRequest(await localizationService.TranslateAsync(UserId, "generic-clear-bookmarks"));
     }

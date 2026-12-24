@@ -37,6 +37,9 @@ public interface IUnitOfWork
     IClientDeviceRepository ClientDeviceRepository { get; }
     IReadingListRemapRuleRepository RemapRuleRepository { get; }
     IKavitaPlusAuditRepository KavitaPlusAuditRepository { get; }
+    IKoboSyncPointRepository KoboSyncPointRepository { get; }
+    IKoboDeviceProfileRepository KoboDeviceProfileRepository { get; }
+    IImageFileRepository ImageFileRepository { get; }
 
     Task<bool> CommitAsync(CancellationToken ct = default);
     bool HasChanges();

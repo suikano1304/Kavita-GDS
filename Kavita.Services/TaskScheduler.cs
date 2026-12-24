@@ -1,10 +1,14 @@
 ﻿using System;
 using System.Collections.Generic;
 using System.Collections.Immutable;
+using System.ComponentModel;
+using System.IO;
 using System.Linq;
+using System.Linq.Expressions;
 using System.Threading;
 using System.Threading.Tasks;
 using Hangfire;
+using Hangfire.Common;
 using Hangfire.States;
 using Hangfire.Storage;
 using Hangfire.Storage.Monitoring;
@@ -23,6 +27,7 @@ using Kavita.Common.Helpers;
 using Kavita.Models.Constants;
 using Kavita.Models.DTOs;
 using Kavita.Models.DTOs.SignalR;
+using Kavita.Models.Entities;
 using Kavita.Models.Entities.Enums;
 using Kavita.Models.Entities.Enums.User;
 using Kavita.Models.Extensions;
@@ -45,13 +50,11 @@ public class TaskScheduler : ITaskScheduler
     private readonly IScannerService _scannerService;
     private readonly IUnitOfWork _unitOfWork;
     private readonly IMetadataService _metadataService;
-    private readonly IBackupService _backupService;
     private readonly ICleanupService _cleanupService;
 
     private readonly IStatsService _statsService;
     private readonly IVersionUpdaterService _versionUpdaterService;
     private readonly IWordCountAnalyzerService _wordCountAnalyzerService;
-    private readonly IMediaConversionService _mediaConversionService;
     private readonly IScrobblingService _scrobblingService;
     private readonly ILicenseService _licenseService;
     private readonly IExternalMetadataService _externalMetadataService;
@@ -71,6 +74,7 @@ public class TaskScheduler : ITaskScheduler
     public const string CleanupDbTaskId = TaskSchedulerConstants.CleanupDbTaskId;
     public const string CleanupTaskId = TaskSchedulerConstants.CleanupTaskId;
     public const string TaskCblSyncId = TaskSchedulerConstants.TaskCblSyncId;
+    public const string RefreshCompositeCoversId = TaskSchedulerConstants.RefreshCompositeCoversId;
     public const string BackupTaskId = TaskSchedulerConstants.BackupTaskId;
     public const string ScanLibrariesTaskId = TaskSchedulerConstants.ScanLibrariesTaskId;
     public const string ReportStatsTaskId = TaskSchedulerConstants.ReportStatsTaskId;
@@ -97,6 +101,14 @@ public class TaskScheduler : ITaskScheduler
 
     private static readonly Random Rnd = new Random();
     private const int ScanHourDelay = 3;
+    /// <summary>
+    /// A watcher scan runs once its folder has had no changes for this long
+    /// </summary>
+    internal static readonly TimeSpan WatcherQuietTime = TimeSpan.FromSeconds(30);
+    /// <summary>
+    /// A watcher scan runs by this long after its job was created, even while changes keep coming
+    /// </summary>
+    internal static readonly TimeSpan WatcherScanCap = TimeSpan.FromMinutes(10);
 
     private static readonly RecurringJobOptions RecurringJobOptions = new RecurringJobOptions()
     {
@@ -109,10 +121,9 @@ public class TaskScheduler : ITaskScheduler
 
 
     public TaskScheduler(ICacheService cacheService, ILogger<TaskScheduler> logger, IScannerService scannerService,
-        IUnitOfWork unitOfWork, IMetadataService metadataService, IBackupService backupService,
+        IUnitOfWork unitOfWork, IMetadataService metadataService,
         ICleanupService cleanupService, IStatsService statsService, IVersionUpdaterService versionUpdaterService,
-        IWordCountAnalyzerService wordCountAnalyzerService,
-        IMediaConversionService mediaConversionService, IScrobblingService scrobblingService, ILicenseService licenseService,
+        IWordCountAnalyzerService wordCountAnalyzerService, IScrobblingService scrobblingService, ILicenseService licenseService,
         IExternalMetadataService externalMetadataService, ISmartCollectionSyncService smartCollectionSyncService,
         IWantToReadSyncService wantToReadSyncService, IEventHub eventHub, IEmailService emailService,
         IAuthKeyService authKeyService)
@@ -122,12 +133,10 @@ public class TaskScheduler : ITaskScheduler
         _scannerService = scannerService;
         _unitOfWork = unitOfWork;
         _metadataService = metadataService;
-        _backupService = backupService;
         _cleanupService = cleanupService;
         _statsService = statsService;
         _versionUpdaterService = versionUpdaterService;
         _wordCountAnalyzerService = wordCountAnalyzerService;
-        _mediaConversionService = mediaConversionService;
         _scrobblingService = scrobblingService;
         _licenseService = licenseService;
         _externalMetadataService = externalMetadataService;
@@ -226,6 +235,21 @@ public class TaskScheduler : ITaskScheduler
         }
 
 
+        setting = (await _unitOfWork.SettingsRepository.GetSettingAsync(ServerSettingKey.TaskCompositeCovers, cancellationToken)).Value;
+        if (IsInvalidCronSetting(setting))
+        {
+            _logger.LogError("Composite Cover Refresh Task has invalid cron, defaulting to Daily");
+            RecurringJob.AddOrUpdate<ICompositeCoverService>(RefreshCompositeCoversId, service => service.RefreshAllAsync(CancellationToken.None),
+                "0 5 * * *", RecurringJobOptions);
+        }
+        else
+        {
+            _logger.LogDebug("Scheduling Composite Cover Refresh Task for {Setting}", setting);
+            RecurringJob.AddOrUpdate<ICompositeCoverService>(RefreshCompositeCoversId, service => service.RefreshAllAsync(CancellationToken.None),
+                CronConverter.ConvertToCronNotation(setting), RecurringJobOptions);
+        }
+
+
         RecurringJob.AddOrUpdate<ICleanupService>(RemoveFromWantToReadTaskId,
             (service) => service.CleanupWantToRead(CancellationToken.None),
             Cron.Daily, RecurringJobOptions);
@@ -254,6 +278,7 @@ public class TaskScheduler : ITaskScheduler
 
     }
 
+
     private static bool IsInvalidCronSetting(string? setting)
     {
         return setting == null || (!NonCronOptions.Contains(setting) && !CronHelper.IsValidCron(setting));
@@ -261,6 +286,12 @@ public class TaskScheduler : ITaskScheduler
 
     public async Task ScheduleKavitaPlusTasks(CancellationToken cancellationToken = default)
     {
+        // Spread out license checks for the backend
+        var randomKPlusLicenseCheck = Rnd.Next(0, 60);
+        var randomKPlusLicenseCheckHour = Rnd.Next(0, 9);
+        RecurringJob.AddOrUpdate(LicenseCheckId, () => _licenseService.GetLicenseInfo(false, CancellationToken.None),
+            $"{randomKPlusLicenseCheck} {randomKPlusLicenseCheckHour}/9 * * *", RecurringJobOptions);
+
         if (!await _licenseService.HasActiveLicense(false, cancellationToken))
         {
             return;
@@ -275,12 +306,7 @@ public class TaskScheduler : ITaskScheduler
         // Get the License Info (and cache it) on first load. This will internally cache the Github releases for the Version Service
         BackgroundJob.Enqueue(() => _licenseService.GetLicenseInfo(true, CancellationToken.None));  // Kick this off first to cache it then let it refresh every 9 hours (8 hour cache)
 
-        // Spread out license checks for the backend
-        var randomKPlusLicenseCheck = Rnd.Next(0, 60);
-        RecurringJob.AddOrUpdate(LicenseCheckId, () => _licenseService.GetLicenseInfo(false, CancellationToken.None),
-            $"{randomKPlusLicenseCheck} */9 * * *", RecurringJobOptions);
-
-        // KavitaPlus Scrobbling (every hour) - randomise minutes to spread requests out for K+
+        // KavitaPlus Scrobbling (every hour) - randomize minutes to spread requests out for K+
         var randomMinute = Rnd.Next(0, 60);
         _logger.LogDebug("Scheduling KavitaPlus Scrobbling Task every hour @ {Minute}m", randomMinute);
         RecurringJob.AddOrUpdate(ProcessScrobblingEventsId,
@@ -291,20 +317,28 @@ public class TaskScheduler : ITaskScheduler
             Cron.Daily, RecurringJobOptions);
 
         // Backfilling/Freshening Reviews/Rating/Recommendations
-        var randomKPlusBackfill = Rnd.Next(1, 5);
+        var randomKPlusBackfill = Rnd.Next(0, 24);
+        var randomKPlusBackfillMinute = Rnd.Next(0, 60);
+        _logger.LogTrace("Daily backfill will happen at {Hour} hour and {Minute} minute(s)", randomKPlusBackfill, randomKPlusBackfillMinute);
         RecurringJob.AddOrUpdate(KavitaPlusDataRefreshId,
             () => _externalMetadataService.FetchExternalDataTask(CancellationToken.None),
-            Cron.Daily(randomKPlusBackfill), RecurringJobOptions);
+            Cron.Daily(randomKPlusBackfill, randomKPlusBackfillMinute), RecurringJobOptions);
 
         // This shouldn't be so close to fetching data due to Rate limit concerns
-        var randomKPlusStackSync = Rnd.Next(6, 10);
+        var randomKPlusStackSync = (randomKPlusBackfill + Rnd.Next(2, 9)) % 24;
+        var randomKPlusStackSyncMinute = Rnd.Next(0, 60);
+        _logger.LogTrace("Smart collection sync will happen at {Hour} hour and {Minute} minute(s)", randomKPlusStackSync, randomKPlusStackSyncMinute);
         RecurringJob.AddOrUpdate(KavitaPlusStackSyncId,
             () => _smartCollectionSyncService.Sync(CancellationToken.None),
-            Cron.Daily(randomKPlusStackSync), RecurringJobOptions);
+            Cron.Daily(randomKPlusStackSync, randomKPlusStackSyncMinute), RecurringJobOptions);
 
+        var randomKPlusSyncWantToReadDay = DayOfWeekHelper.Random();
+        var randomKPlusSyncWantToRead = Rnd.Next(6, 24);
+        var randomKPlusSyncWantToReadMinute = Rnd.Next(0, 60);
+        _logger.LogTrace("Want to read sync will happen at {Day} day, {Hour} hour and {Minute} minute(s)", randomKPlusSyncWantToReadDay, randomKPlusSyncWantToRead, randomKPlusSyncWantToReadMinute);
         RecurringJob.AddOrUpdate(KavitaPlusWantToReadSyncId,
             () => _wantToReadSyncService.Sync(CancellationToken.None),
-            Cron.Weekly(DayOfWeekHelper.Random()), RecurringJobOptions);
+            Cron.Weekly(randomKPlusSyncWantToReadDay, randomKPlusSyncWantToRead, randomKPlusSyncWantToReadMinute), RecurringJobOptions);
 
         RecurringJob.AddOrUpdate<IKavitaPlusAuditService>(PurgeKavitaPlusAuditLogsId,
             service => service.PurgeOldLogsAsync(CancellationToken.None),
@@ -314,9 +348,15 @@ public class TaskScheduler : ITaskScheduler
             service => service.RunReadStatusTransitionRules(CancellationToken.None),
             Cron.Daily, RecurringJobOptions);
 
+        // Spread out token refreshes for the backend
+        var randomRefreshMinute = Rnd.Next(0, 60);
+        _logger.LogDebug("Token refreshes will happen at {Minutes}m past midnight", randomRefreshMinute);
         RecurringJob.AddOrUpdate<IOAuthService>(TaskSchedulerConstants.RefreshConnectedTokensId,
             service => service.RefreshTokens(CancellationToken.None),
-            Cron.Daily, RecurringJobOptions);
+            Cron.Daily(0, randomRefreshMinute), RecurringJobOptions);
+
+        // Enqueue in case of outdated tokens
+        BackgroundJob.Enqueue<IOAuthService>(s => s.RefreshTokens(CancellationToken.None));
     }
 
 
@@ -381,17 +421,21 @@ public class TaskScheduler : ITaskScheduler
         BackgroundJob.Schedule(() => _statsService.Send(), DateTimeOffset.Now.AddDays(1));
     }
 
-    public void ConvertAllCoversToEncoding()
-    {
-        var defaultParams = Array.Empty<object>();
-        if (MediaConversionService.ConversionMethods.Any(method =>
-                HasAlreadyEnqueuedTask(MediaConversionService.Name, method, defaultParams, DefaultQueue, true)))
-        {
-            return;
-        }
 
-        BackgroundJob.Enqueue(() => _mediaConversionService.ConvertAllManagedMediaToEncodingFormat());
+    // TODO: See if we can bring this to an Extension and make all cases do it this way (the check then call)
+    public static bool QueueImageCleanup(bool reportSummary)
+    {
+        if (IsImageCleanupQueuedOrRunning()) return false;
+
+        BackgroundJob.Enqueue<ICleanupService>(s => s.CleanupImages(reportSummary, CancellationToken.None));
+
+        return true;
     }
+
+    // HasAlreadyEnqueuedTask matches on arguments, so a nightly (false) run is invisible to a check for a manual (true) one
+    public static bool IsImageCleanupQueuedOrRunning() =>
+        HasAlreadyEnqueuedTask<ICleanupService>(s => s.CleanupImages(true, CancellationToken.None), checkRunningJobs: true) ||
+        HasAlreadyEnqueuedTask<ICleanupService>(s => s.CleanupImages(false, CancellationToken.None), checkRunningJobs: true);
 
     #endregion
 
@@ -404,11 +448,66 @@ public class TaskScheduler : ITaskScheduler
         BackgroundJob.Enqueue(() => CheckForUpdate(CancellationToken.None));
     }
 
+    public async Task EnqueueScanFolderFromWatcherAsync(string changedPath, bool isDirectory)
+    {
+        var libraries = await _unitOfWork.LibraryRepository.GetLibraryDtosAsync();
+        var target = ResolveScanFolder(changedPath, !isDirectory, libraries);
+        if (target == null || target.Folder == target.Root)
+        {
+            _logger.LogTrace("[FolderWatchService] Change from {FilePath} could not find root level folder, ignoring change", changedPath);
+            return;
+        }
+
+        var changedFolder = isDirectory ? changedPath : Path.GetDirectoryName(changedPath)!;
+        await EnqueueScanFolderAsync(new ScanFolderRequest(target.LibraryId, target.Folder, changedFolder, true, false));
+    }
+
+    public async Task EnqueueScanFolderFromApiAsync(string path, bool abortOnNoSeriesMatch)
+    {
+        var libraries = await _unitOfWork.LibraryRepository.GetLibraryDtosAsync();
+        var target = ResolveScanFolder(path, false, libraries);
+        if (target == null)
+        {
+            _logger.LogWarning("Scan folder asked for {Path}, which is in no library. Dropping request", path.Sanitize());
+            return;
+        }
+
+        await EnqueueScanFolderAsync(new ScanFolderRequest(target.LibraryId, target.Folder, path, false, abortOnNoSeriesMatch));
+    }
+
     /// <summary>
-    /// Queues a <see cref="ScannerService.ScanFolder"/> job, unless the same request is already waiting
+    /// The deepest library root holding <paramref name="path"/> and the first folder under it, or the root when the
+    /// path is the root. Null when no library holds the path
     /// </summary>
-    /// <param name="delay">Lets the events of one copy settle before the folder is looked at. Zero queues it now</param>
-    public async Task EnqueueScanFolderAsync(ScanFolderRequest request, TimeSpan delay)
+    internal static ScanFolderTarget? ResolveScanFolder(string path, bool isFile, IEnumerable<LibraryDto> libraries)
+    {
+        var libraryByRoot = new Dictionary<string, int>();
+        foreach (var library in libraries)
+        {
+            foreach (var libraryRoot in library.Folders)
+            {
+                libraryByRoot.TryAdd(Parser.NormalizePath(libraryRoot), library.Id);
+            }
+        }
+
+        var normalized = Parser.NormalizePath(path).TrimEnd('/');
+        var root = normalized.DeepestContainingFolder(libraryByRoot.Keys);
+        if (root == null) return null;
+
+        var trimmedRoot = root.TrimEnd('/');
+        var segments = normalized[trimmedRoot.Length..].Split('/', StringSplitOptions.RemoveEmptyEntries);
+        var folderCount = isFile ? segments.Length - 1 : segments.Length;
+        var folder = folderCount > 0 ? $"{trimmedRoot}/{segments[0]}" : root;
+
+        return new ScanFolderTarget(libraryByRoot[root], root, folder);
+    }
+
+    /// <summary>
+    /// Queues a <see cref="ScannerService.ScanFolder"/> job. A watcher request goes through
+    /// <see cref="FolderValidationService.ValidateFolder"/> once its folder has been quiet for <see cref="WatcherQuietTime"/>, or by
+    /// <see cref="WatcherScanCap"/> while changes keep coming. Any other request runs now, unless the same request is already waiting
+    /// </summary>
+    internal async Task EnqueueScanFolderAsync(ScanFolderRequest request)
     {
         var normalized = request with
         {
@@ -416,31 +515,64 @@ public class TaskScheduler : ITaskScheduler
             ChangedPath = string.IsNullOrEmpty(request.ChangedPath) ? string.Empty : Parser.NormalizePath(request.ChangedPath),
         };
 
-        bool isNewFolder;
+        // The activity widget re-reads waiting folder scans only on ScanRescheduled, so it is sent when a folder starts
+        // waiting or a waiting job's run time moves; otherwise the widget shows a time that has already passed
+        var widgetMustRefresh = QueueFolderJob(normalized);
+        if (!widgetMustRefresh) return;
+
+        await _eventHub.SendMessageAsync(MessageFactory.ScanRescheduled, ScanQueueChangedEvent());
+    }
+
+    /// <returns>True when a folder started waiting or a waiting job's run time moved</returns>
+    private bool QueueFolderJob(ScanFolderRequest request)
+    {
         lock (ScanRequestLock)
         {
             var folderJobs = ScanJobQueue.Read().FolderJobs;
-            if (folderJobs.Any(j => j.Request == normalized))
+            var waiting = FindWaitingJob(request, folderJobs.Where(j => j.Request == request).ToList());
+            if (waiting != WaitingJob.None)
             {
-                _logger.LogTrace("Skipped scheduling ScanFolder for {Folder} as the same request is queued", normalized.Folder);
-                return;
+                _logger.LogTrace("Skipped scheduling ScanFolder for {Folder} as the same request is waiting", request.Folder);
+                return waiting == WaitingJob.PushedBack;
             }
 
-            isNewFolder = folderJobs.All(j => j.Request.Folder != normalized.Folder);
+            var isNewFolder = folderJobs.All(j => j.Request.Folder != request.Folder);
+            if (!request.FromFolderWatcher)
+            {
+                _logger.LogTrace("Scheduling ScanFolder for {Folder}", request.Folder);
+                ScanJobQueue.Enqueue(() => _scannerService.ScanFolder(request));
+                return isNewFolder;
+            }
 
-            _logger.LogInformation("Scheduling ScanFolder for {Folder}", normalized.Folder);
-            if (delay <= TimeSpan.Zero)
-            {
-                ScanJobQueue.Enqueue(() => _scannerService.ScanFolder(normalized));
-            }
-            else
-            {
-                ScanJobQueue.Schedule(() => _scannerService.ScanFolder(normalized), delay);
-            }
+            _logger.LogTrace("Scheduling ValidateFolder for {Folder}", request.Folder);
+            ScanJobQueue.Schedule<IFolderValidationService>(s => s.ValidateFolder(request, DateTime.UtcNow), WatcherQuietTime);
+            return isNewFolder;
         }
+    }
 
-        if (!isNewFolder) return;
-        await _eventHub.SendMessageAsync(MessageFactory.ScanRescheduled, ScanQueueChangedEvent());
+    /// <summary>
+    /// A watcher request's waiting validation is pushed back unless it has reached the cap
+    /// </summary>
+    private static WaitingJob FindWaitingJob(ScanFolderRequest request, List<ScanFolderJob> sameRequest)
+    {
+        if (!request.FromFolderWatcher) return sameRequest.Count > 0 ? WaitingJob.Covers : WaitingJob.None;
+
+        var validation = sameRequest.FirstOrDefault(j => j.RunAtUtc != null && j.FirstChangeUtc != null);
+        if (validation == null) return WaitingJob.None;
+
+        var delay = WatcherPushBack(validation.FirstChangeUtc!.Value, DateTime.UtcNow);
+        if (delay <= TimeSpan.Zero) return WaitingJob.Covers;
+
+        return ScanJobQueue.TryPushBack(validation.JobId, nameof(IFolderValidationService.ValidateFolder), delay)
+            ? WaitingJob.PushedBack
+            : WaitingJob.None;
+    }
+
+    /// <returns>How far from now a waiting watcher job moves; zero or less once it reached the cap</returns>
+    internal static TimeSpan WatcherPushBack(DateTime firstChangeUtc, DateTime nowUtc)
+    {
+        var untilCap = firstChangeUtc + WatcherScanCap - nowUtc;
+        return untilCap < WatcherQuietTime ? untilCap : WatcherQuietTime;
     }
 
     /// <summary>
@@ -531,11 +663,11 @@ public class TaskScheduler : ITaskScheduler
 
     public void RefreshMetadata(int libraryId, bool forceUpdate = true, bool forceColorscape = true)
     {
-        var alreadyEnqueued = HasAlreadyEnqueuedTask(MetadataService.Name, "GenerateCoversForLibrary",
-                                  [libraryId, true, true]) ||
-                              HasAlreadyEnqueuedTask("MetadataService", "GenerateCoversForLibrary",
-                                  [libraryId, false, false]);
-        if (alreadyEnqueued)
+        var coveredByQueuedJob = AtLeast(forceUpdate)
+            .SelectMany(force => AtLeast(forceColorscape).Select(colorscape => (force, colorscape)))
+            .Any(flags => HasAlreadyEnqueuedTask<IMetadataService>(s =>
+                s.GenerateCoversForLibrary(libraryId, flags.force, flags.colorscape, CancellationToken.None)));
+        if (coveredByQueuedJob)
         {
             _logger.LogInformation("A duplicate request to refresh metadata for library occured. Skipping");
             return;
@@ -545,15 +677,19 @@ public class TaskScheduler : ITaskScheduler
         BackgroundJob.Enqueue(() => _metadataService.GenerateCoversForLibrary(libraryId, forceUpdate, forceColorscape));
     }
 
+    /// <summary>
+    /// Flag values that do at least what was asked: a forced job also covers an unforced request
+    /// </summary>
+    private static bool[] AtLeast(bool requested) => requested ? [true] : [false, true];
+
     public async Task RefreshSeriesMetadata(int libraryId, int seriesId, bool forceUpdate = false, bool forceColorscape = false)
     {
-        if (HasAlreadyEnqueuedTask(MetadataService.Name,"GenerateCoversForSeries", [libraryId, seriesId, forceUpdate, forceColorscape]))
+        var serverSettings = await _unitOfWork.SettingsRepository.GetSettingsDtoAsync();
+        if (HasAlreadyEnqueuedTask<IMetadataService>(s => s.GenerateCoversForSeries(serverSettings, libraryId, seriesId, forceUpdate, forceColorscape, CancellationToken.None)))
         {
             _logger.LogInformation("A duplicate request to refresh metadata for library occured. Skipping");
             return;
         }
-
-        var serverSettings = await _unitOfWork.SettingsRepository.GetSettingsDtoAsync();
 
         _logger.LogInformation("Enqueuing series metadata refresh for: {SeriesId}", seriesId);
         BackgroundJob.Enqueue(() => _metadataService.GenerateCoversForSeries(serverSettings, libraryId, seriesId, forceUpdate, forceColorscape));
@@ -568,7 +704,7 @@ public class TaskScheduler : ITaskScheduler
             return;
         }
 
-        var runAt = DateTimeOffset.UtcNow.AddHours(3);
+        var runAt = DateTimeOffset.UtcNow.AddHours(ScanHourDelay);
         string delayedJobId;
 
         lock (ScanRequestLock)
@@ -630,7 +766,7 @@ public class TaskScheduler : ITaskScheduler
         var (scans, _) = GetScheduledScans(int.MaxValue);
         var next = scans.FirstOrDefault();
         _logger.LogInformation(
-            "Retimed {Moved} delayed scans, removed {Removed} duplicates, next: job {JobId} (library {LibraryId}, series {SeriesId}) at {RunAtUtc}",
+            "Retimed {Moved} delayed scans, removed {Removed} duplicate or covered, next: job {JobId} (library {LibraryId}, series {SeriesId}) at {RunAtUtc}",
             plan.Moves.Count, plan.Deletes.Count, next?.JobId, next?.LibraryId, next?.SeriesId, next?.RunAtUtc);
 
         await _eventHub.SendMessageAsync(MessageFactory.ScanRescheduled, MessageFactory.ScanRescheduledEvent(scans));
@@ -644,7 +780,7 @@ public class TaskScheduler : ITaskScheduler
     /// <param name="forceUpdate"></param>
     public void AnalyzeFilesForSeries(int libraryId, int seriesId, bool forceUpdate = false)
     {
-        if (HasAlreadyEnqueuedTask("WordCountAnalyzerService", "ScanSeries", [libraryId, seriesId, forceUpdate]))
+        if (HasAlreadyEnqueuedTask<IWordCountAnalyzerService>(s => s.ScanSeries(libraryId, seriesId, forceUpdate, CancellationToken.None)))
         {
             _logger.LogInformation("A duplicate request to scan series occured. Skipping");
             return;
@@ -662,7 +798,7 @@ public class TaskScheduler : ITaskScheduler
     {
         await _defaultRetryPolicy.ExecuteAsync(async () =>
         {
-            var update = await _versionUpdaterService.CheckForUpdate(cancellationToken);
+            var update = await _versionUpdaterService.CheckForUpdate(ct: cancellationToken);
             if (update == null) return;
 
             await _versionUpdaterService.PushUpdate(update, cancellationToken);
@@ -796,40 +932,33 @@ public class TaskScheduler : ITaskScheduler
     }
 
     /// <summary>
-    /// Checks if this same invocation is already enqueued or scheduled
+    /// Checks if the same call is already enqueued or scheduled. Pass the call exactly as it is enqueued:
+    /// <c>HasAlreadyEnqueuedTask&lt;IMetadataService&gt;(s => s.GenerateCoversForLibrary(libraryId, true, true, CancellationToken.None))</c>
     /// </summary>
-    /// <param name="methodName">Method name that was enqueued</param>
-    /// <param name="className">Class name the method resides on</param>
-    /// <param name="args">object[] of arguments in the order they are passed to enqueued job</param>
-    /// <param name="queue">Queue to check against. Defaults to "default"</param>
-    /// <param name="checkRunningJobs">Check against running jobs. Defaults to false.</param>
-    /// <param name="checkArgs">Check against arguments. Defaults to true.</param>
-    /// <returns></returns>
-    public static bool HasAlreadyEnqueuedTask(string className, string methodName, object[] args, string queue = DefaultQueue, bool checkRunningJobs = false)
+    /// <remarks>
+    /// Arguments are compared as Hangfire serializes them, so a <see cref="CancellationToken"/> (stored as null) always
+    /// matches and a DTO compares by value
+    /// </remarks>
+    /// <param name="job">The enqueued call, on the interface or class the job runs on</param>
+    /// <param name="checkRunningJobs">Also match a job that is already running</param>
+    /// <param name="queue">Queue to look in for enqueued jobs</param>
+    public static bool HasAlreadyEnqueuedTask<T>(Expression<Func<T, Task>> job, bool checkRunningJobs = false, string queue = DefaultQueue)
     {
-        var enqueuedJobs =  JobStorage.Current.GetMonitoringApi().EnqueuedJobs(queue, 0, int.MaxValue);
-        var ret = enqueuedJobs.Exists(j => j.Value.InEnqueuedState &&
-                                           j.Value.Job.Method.DeclaringType != null && j.Value.Job.Args.SequenceEqual(args) &&
-                                           j.Value.Job.Method.Name.Equals(methodName) &&
-                                           j.Value.Job.Method.DeclaringType.Name.Equals(className));
-        if (ret) return true;
+        var wanted = Job.FromExpression(job);
+        var wantedArgs = InvocationData.SerializeJob(wanted).Arguments;
+        var monitoring = JobStorage.Current.GetMonitoringApi();
 
-        var scheduledJobs = JobStorage.Current.GetMonitoringApi().ScheduledJobs(0, int.MaxValue);
-        ret = scheduledJobs.Exists(j =>
-            j.Value.Job != null &&
-            j.Value.Job.Method.DeclaringType != null && j.Value.Job.Args.SequenceEqual(args) &&
-            j.Value.Job.Method.Name.Equals(methodName) &&
-            j.Value.Job.Method.DeclaringType.Name.Equals(className));
+        if (monitoring.EnqueuedJobs(queue, 0, int.MaxValue).Exists(j => j.Value.InEnqueuedState && IsSameCall(j.Value.Job))) return true;
+        if (monitoring.ScheduledJobs(0, int.MaxValue).Exists(j => IsSameCall(j.Value.Job))) return true;
 
-        if (ret) return true;
+        return checkRunningJobs && monitoring.ProcessingJobs(0, int.MaxValue).Exists(j => IsSameCall(j.Value.Job));
 
-        if (!checkRunningJobs) return false;
-
-        var runningJobs = JobStorage.Current.GetMonitoringApi().ProcessingJobs(0, int.MaxValue);
-        return runningJobs.Exists(j =>
-            j.Value.Job.Method.DeclaringType != null && j.Value.Job.Args.SequenceEqual(args) &&
-            j.Value.Job.Method.Name.Equals(methodName) &&
-            j.Value.Job.Method.DeclaringType.Name.Equals(className));
+        // Hangfire stores the class DI resolved (MetadataService), not the interface the call names
+        bool IsSameCall(Job? stored) =>
+            stored != null &&
+            stored.Type.IsAssignableTo(typeof(T)) &&
+            stored.Method.Name == wanted.Method.Name &&
+            InvocationData.SerializeJob(stored).Arguments == wantedArgs;
     }
 
 
@@ -876,21 +1005,15 @@ public class TaskScheduler : ITaskScheduler
     }
 
     /// <summary>
-    /// Waiting <see cref="ScannerService.ScanFolder"/> jobs, one entry per library and trigger, soonest first
+    /// Waiting <see cref="ScannerService.ScanFolder"/> and <see cref="FolderValidationService.ValidateFolder"/> jobs, one entry per
+    /// library and trigger, soonest first
     /// </summary>
     public static IList<ScheduledFolderScanDto> GetScheduledFolderScans(IEnumerable<LibraryDto> libraries)
     {
-        var libraryByRoot = new Dictionary<string, int>();
-        foreach (var library in libraries)
-        {
-            foreach (var root in library.Folders)
-            {
-                libraryByRoot.TryAdd(Parser.NormalizePath(root), library.Id);
-            }
-        }
+        var libraryIds = libraries.Select(l => l.Id).ToHashSet();
 
         return ScanJobQueue.Read().FolderJobs
-            .GroupBy(j => (LibraryId: LibraryOf(j.Request.Folder), FromFolderWatcher: !string.IsNullOrEmpty(j.Request.ChangedPath)))
+            .GroupBy(j => (LibraryId: libraryIds.Contains(j.Request.LibraryId) ? j.Request.LibraryId : (int?) null, j.Request.FromFolderWatcher))
             .Select(group =>
             {
                 var folders = group
@@ -912,12 +1035,6 @@ public class TaskScheduler : ITaskScheduler
             })
             .OrderBy(s => s.RunAtUtc ?? DateTime.MinValue)
             .ToList();
-
-        int? LibraryOf(string folder)
-        {
-            var root = folder.DeepestContainingFolder(libraryByRoot.Keys);
-            return root == null ? null : libraryByRoot[root];
-        }
     }
 
     private static ScheduledScanDto ToScheduledScan(ScanJob job)
@@ -936,7 +1053,7 @@ public class TaskScheduler : ITaskScheduler
     /// </summary>
     public static IList<UpcomingTaskDto> GetUpcomingTasks()
     {
-        string[] taskIds = [ScanLibrariesTaskId, CleanupTaskId, BackupTaskId, TaskCblSyncId];
+        string[] taskIds = [ScanLibrariesTaskId, CleanupTaskId, BackupTaskId, TaskCblSyncId, RefreshCompositeCoversId];
 
         using var connection = JobStorage.Current.GetConnection();
         return connection.GetRecurringJobs(taskIds)
@@ -963,5 +1080,29 @@ public class TaskScheduler : ITaskScheduler
             .FirstOrDefault(j => j.Id == jobId);
 
         return job?.NextExecution;
+    }
+
+    internal sealed record ScanFolderTarget(int LibraryId, string Root, string Folder);
+
+    /// <summary>
+    /// What a folder scan request found already waiting for the same request
+    /// </summary>
+    private enum WaitingJob
+    {
+        /// <summary>
+        /// Nothing waits for this request, or the waiting validation already started, so a new job is queued
+        /// </summary>
+        [Description("None")]
+        None = 0,
+        /// <summary>
+        /// A waiting job already covers the request: an identical API request, or a watcher validation at its 10 minute cap
+        /// </summary>
+        [Description("Covers")]
+        Covers = 1,
+        /// <summary>
+        /// A waiting watcher validation was moved back by the quiet time, so its run time changed
+        /// </summary>
+        [Description("Pushed Back")]
+        PushedBack = 2,
     }
 }

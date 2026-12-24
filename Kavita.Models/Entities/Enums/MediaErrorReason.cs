@@ -27,6 +27,10 @@ public enum MediaErrorReason
     MetadataUnreadable = 10,
     [Description("Epub Not Strict")]
     EpubNotStrict = 11,
+    [Description("Ambiguous Series")]
+    AmbiguousSeries = 12,
+    [Description("Kepub Conversion Failed")]
+    KepubConversionFailed = 13,
 }
 
 public static class MediaErrorReasons

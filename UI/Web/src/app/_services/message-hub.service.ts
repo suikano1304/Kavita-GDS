@@ -25,6 +25,7 @@ export enum EVENTS {
    */
   Error = 'Error',
   BackupDatabaseProgress = 'BackupDatabaseProgress',
+  DebugExportProgress = 'DebugExportProgress',
   /**
    * A subtype of NotificationProgress that represents maintenance cleanup on server-owned resources
    */
@@ -74,14 +75,10 @@ export enum EVENTS {
     * A user updates account or preferences
     */
   UserUpdate = 'UserUpdate',
-   /**
-    * When bulk bookmarks are being converted
-    */
-  ConvertBookmarksProgress = 'ConvertBookmarksProgress',
   /**
-   * When bulk covers are being converted
+   * When managed media (covers, bookmarks, favicons, ...) is being converted or cleaned up
    */
-  ConvertCoversProgress = 'ConvertCoversProgress',
+  ConvertMediaProgress = 'ConvertMediaProgress',
    /**
     * When files are being scanned to calculate word count
     */
@@ -98,6 +95,10 @@ export enum EVENTS {
    * A scrobbling token has expired
    */
   ScrobblingKeyExpired = 'ScrobblingKeyExpired',
+  /**
+   * A scrobbling sync finished with failures
+   */
+  ScrobbleSyncCompleted = 'ScrobbleSyncCompleted',
   /**
    * User's dashboard needs to be re-rendered
    */
@@ -204,6 +205,7 @@ const bodyPayloadEvents = [
   EVENTS.ReadingListUpdated,
   EVENTS.UpdateAvailable,
   EVENTS.ScrobblingKeyExpired,
+  EVENTS.ScrobbleSyncCompleted,
   EVENTS.PersonMerged,
   EVENTS.AuthKeyUpdate,
   EVENTS.AuthKeyDeleted,

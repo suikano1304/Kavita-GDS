@@ -359,9 +359,7 @@ public class StatisticService(ILogger<StatisticService> logger, IDataContext con
                 {
                     Id = g.Key.Id,
                     Name = g.Key.Name,
-                    CoverImage = g.Key.CoverImage,
-                    PrimaryColor = g.Key.PrimaryColor,
-                    SecondaryColor = g.Key.SecondaryColor,
+                    HasCoverImage = g.Key.HasCoverImage(),
                     Description = g.Key.Description
                 },
                 Count = g.Sum(x => countDict.GetValueOrDefault(x.SeriesId, 0))
@@ -439,25 +437,23 @@ public class StatisticService(ILogger<StatisticService> logger, IDataContext con
 
     public async Task<FileExtensionBreakdownDto> GetFileBreakdown(CancellationToken ct = default)
     {
-        return new FileExtensionBreakdownDto()
+        var breakdown = await context.MangaFile
+            .AsNoTracking()
+            .GroupBy(f => f.Extension)
+            .Select(g => new FileExtensionDto
+            {
+                Extension = g.Key,
+                Format = g.Min(f => f.Format),
+                TotalSize = g.Sum(f => f.Bytes),
+                TotalFiles = g.Count()
+            })
+            .OrderBy(d => d.TotalFiles)
+            .ToListAsync(ct);
+
+        return new FileExtensionBreakdownDto
         {
-            FileBreakdown = await context.MangaFile
-                .AsSplitQuery()
-                .AsNoTracking()
-                .GroupBy(sm => sm.Extension)
-                .Select(mf => new FileExtensionDto()
-                {
-                    Extension = mf.Key,
-                    Format =context.MangaFile.Where(mf2 => mf2.Extension == mf.Key).Select(mf2 => mf2.Format).Single(),
-                    TotalSize = context.MangaFile.Where(mf2 => mf2.Extension == mf.Key).Distinct().Sum(mf2 => mf2.Bytes),
-                    TotalFiles = context.MangaFile.Where(mf2 => mf2.Extension == mf.Key).Distinct().Count()
-                })
-                .OrderBy(d => d.TotalFiles)
-                .ToListAsync(ct),
-            TotalFileSize = await context.MangaFile
-                .AsNoTracking()
-                .AsSplitQuery()
-                .SumAsync(f => f.Bytes, cancellationToken: ct)
+            FileBreakdown = breakdown,
+            TotalFileSize = breakdown.Sum(d => d.TotalSize)
         };
     }
 
@@ -1429,7 +1425,7 @@ public class StatisticService(ILogger<StatisticService> logger, IDataContext con
         // Fetch user details
         var users = await context.AppUser
             .Where(u => userIds.Contains(u.Id))
-            .Select(u => new { u.Id, u.UserName, u.CoverImage })
+            .Select(u => new { u.Id, u.UserName })
             .ToDictionaryAsync(u => u.Id, cancellationToken: ct);
 
         // Fetch TotalReads for each user's series
@@ -1476,7 +1472,6 @@ public class StatisticService(ILogger<StatisticService> logger, IDataContext con
             {
                 UserId = stat.UserId,
                 Username = user.UserName ?? string.Empty,
-                CoverImage = user.CoverImage,
                 TimePeriodHours = (int)Math.Round(stat.HoursRead),
                 TotalHours = (int)Math.Round(stat.HoursRead),
                 TotalComics = stat.ComicsRead,
@@ -1813,21 +1808,18 @@ public class StatisticService(ILogger<StatisticService> logger, IDataContext con
         var requestingUser = await unitOfWork.UserRepository.GetUserByIdAsync(requestingUserId, ct: ct);
         if (requestingUser == null) return [];
 
+        var activity = context.AppUserReadingSessionActivityData.ApplyStatsFilter(filter, userId, socialPreferences, requestingUser);
+
         var res = await context.ChapterPeople
             .Where(cp => cp.Role == PersonRole.Writer)
-            .Join(
-                context.AppUserReadingSessionActivityData.ApplyStatsFilter(filter, userId, socialPreferences, requestingUser),
-                cp => cp.ChapterId,
-                d => d.ChapterId,
-                (cp, data) => new { cp.PersonId, cp.ChapterId, cp.Person.Name }
-            )
+            .Join(activity, cp => cp.ChapterId, d => d.ChapterId,
+                (cp, data) => new { cp.PersonId, cp.ChapterId, cp.Person.Name })
             .GroupBy(x => new { x.PersonId, x.Name })
             .Select(g => new
             {
                 g.Key.PersonId,
                 AuthorName = g.Key.Name,
                 TotalChaptersRead = g.Select(x => x.ChapterId).Distinct().Count(),
-                ChapterIds = g.Select(x => x.ChapterId).OrderBy(x => EF.Functions.Random()).Take(5).ToList(),
             })
             .OrderByDescending(x => x.TotalChaptersRead)
             .Take(5)
@@ -1837,8 +1829,16 @@ public class StatisticService(ILogger<StatisticService> logger, IDataContext con
 
         foreach (var m in res)
         {
+            var chapterIds = await context.ChapterPeople
+                .Where(cp => cp.PersonId == m.PersonId && cp.Role == PersonRole.Writer)
+                .Join(activity, cp => cp.ChapterId, d => d.ChapterId, (cp, data) => cp.ChapterId)
+                .Distinct()
+                .OrderBy(_ => EF.Functions.Random())
+                .Take(5)
+                .ToListAsync(ct);
+
             var randomChapters = await context.Chapter
-                .Where(c => m.ChapterIds.Contains(c.Id))
+                .Where(c => chapterIds.Contains(c.Id))
                 .Select(c => new
                 {
                     Chapter = c,
@@ -1858,7 +1858,7 @@ public class StatisticService(ILogger<StatisticService> logger, IDataContext con
                     LibraryId = x.LibraryId,
                     SeriesId = x.SeriesId,
                     ChapterId = x.Chapter.Id,
-                    Title = x.Chapter.TitleName, // default: Use that method that makes a smart title? Do we have that? Where it falls back to Chapter #3 or whatever
+                    Title = x.Chapter.TitleName, // TODO: Use that method that makes a smart title? Do we have that? Where it falls back to Chapter #3 or whatever
                 }).ToList(),
             });
         }

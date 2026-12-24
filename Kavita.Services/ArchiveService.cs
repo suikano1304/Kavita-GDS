@@ -15,6 +15,7 @@ using Kavita.Common;
 using Kavita.Common.Extensions;
 using Kavita.Models.DTOs.Archive;
 using Kavita.Models.Entities.Enums;
+using Kavita.Models.Images;
 using Kavita.Models.Metadata;
 using Kavita.Services.Extensions;
 using Kavita.Services.Scanner;
@@ -31,7 +32,6 @@ namespace Kavita.Services;
 public class ArchiveService(
     ILogger<ArchiveService> logger,
     IDirectoryService directoryService,
-    IImageService imageService,
     IMediaErrorService mediaErrorService)
     : IArchiveService
 {
@@ -57,12 +57,14 @@ public class ArchiveService(
         error = null;
         if (string.IsNullOrEmpty(archivePath) || !(File.Exists(archivePath) && Parser.IsArchive(archivePath) || Parser.IsEpub(archivePath))) return ArchiveLibrary.NotSupported;
 
-        var ext = directoryService.FileSystem.Path.GetExtension(archivePath).ToUpper();
+        var ext = directoryService.FileSystem.Path.GetExtension(archivePath).ToUpperInvariant();
         if (ext.Equals(".CBR") || ext.Equals(".RAR")) return ArchiveLibrary.SharpCompress;
 
         try
         {
             using var a2 = ZipFile.OpenRead(archivePath);
+            // ZipFile decodes non-UTF-8 names as UTF-8 and ignores the Unicode Path field (0x7075), SharpCompress reads it
+            if (a2.Entries.Any(e => e.FullName.Contains('�'))) return ArchiveLibrary.SharpCompress;
             return ArchiveLibrary.Default;
         }
         catch (Exception ex)
@@ -104,8 +106,8 @@ public class ArchiveService(
                 {
                     using var archive = ArchiveFactory.OpenArchive(archivePath);
                     return archive.Entries.Count(entry => !entry.IsDirectory &&
-                                                          !Parser.HasBlacklistedFolderInPath(Path.GetDirectoryName(entry.Key) ?? string.Empty)
-                                                          && Parser.IsImage(entry.Key));
+                                                          !Parser.HasBlacklistedFolderInPath(entry.Key ?? string.Empty)
+                                                          && Parser.IsImage(entry.Key ?? string.Empty));
                 }
                 case ArchiveLibrary.NotSupported:
                 default:
@@ -170,7 +172,7 @@ public class ArchiveService(
 
         // Check the first folder and sort within that to see if we can find a file, else fallback to first file with basic sort.
         // Get first folder, then sort within that
-        var firstDirectoryFile = fullNames.OrderByNatural(Path.GetDirectoryName!).FirstOrDefault();
+        var firstDirectoryFile = fullNames.OrderByNatural(Path.GetDirectoryName).FirstOrDefault();
         if (!string.IsNullOrEmpty(firstDirectoryFile))
         {
             var firstDirectory = Path.GetDirectoryName(firstDirectoryFile);
@@ -193,64 +195,65 @@ public class ArchiveService(
 
 
     /// <summary>
-    /// Generates byte array of cover image.
-    /// Given a path to a compressed file <see cref="Scanner.Parser.Parser.ArchiveFileExtensions"/>, will ensure the first image (respects directory structure) is returned unless
-    /// a folder/cover.(image extension) exists in the the compressed file (if duplicate, the first is chosen)
-    ///
-    /// This skips over any __MACOSX folder/file iteration.
+    /// Given a path to a compressed file <see cref="Scanner.Parser.Parser.ArchiveFileExtensions"/>, opens the first image
+    /// (respects directory structure) unless a folder/cover.(image extension) exists in the compressed file (if duplicate,
+    /// the first is chosen). This skips over any __MACOSX folder/file iteration.
     /// </summary>
-    /// <remarks>This always creates a thumbnail</remarks>
-    /// <param name="archivePath"></param>
-    /// <param name="fileName">File name to use based on context of entity.</param>
-    /// <param name="outputDirectory">Where to output the file, defaults to covers directory</param>
-    /// <param name="format">When saving the file, use encoding</param>
-    /// <returns></returns>
-    public string GetCoverImage(string archivePath, string fileName, string outputDirectory, EncodeFormat format, CoverImageSize size = CoverImageSize.Default)
+    public OpenedCover? OpenCover(string archivePath)
     {
-        if (string.IsNullOrEmpty(archivePath) || !IsValidArchive(archivePath)) return string.Empty;
+        if (string.IsNullOrEmpty(archivePath) || !IsValidArchive(archivePath)) return null;
+
+        IDisposable? archive = null;
         try
         {
-            var libraryHandler = CanOpen(archivePath);
-            switch (libraryHandler)
+            switch (CanOpen(archivePath))
             {
                 case ArchiveLibrary.Default:
                 {
-                    using var archive = ZipFile.OpenRead(archivePath);
+                    var zip = ZipFile.OpenRead(archivePath);
+                    archive = zip;
 
-                    var entryName = FindCoverImageFilename(archivePath, archive.Entries.Select(e => e.FullName));
-                    if (entryName == null) return string.Empty;
-                    var entry = archive.Entries.Single(e => e.FullName == entryName);
+                    var entryName = FindCoverImageFilename(archivePath, zip.Entries.Select(e => e.FullName));
+                    var entry = zip.Entries.Single(e => e.FullName == entryName);
 
-                    using var stream = entry.Open();
-                    return imageService.WriteCoverThumbnail(stream, fileName, outputDirectory, format, size);
+                    return new OpenedCover(new ImageSource.FromStream(entry.Open()), zip);
                 }
                 case ArchiveLibrary.SharpCompress:
                 {
-                    using var archive = ArchiveFactory.OpenArchive(archivePath);
-                    var entryNames = archive.Entries.Where(archiveEntry => !archiveEntry.IsDirectory).Select(e => e.Key).ToList();
+                    var rar = ArchiveFactory.OpenArchive(archivePath);
+                    archive = rar;
+                    var entryNames = rar.Entries
+                        .Where(archiveEntry => !archiveEntry.IsDirectory)
+                        .Select(e => e.Key)
+                        .WhereNotNull()
+                        .ToList();
 
                     var entryName = FindCoverImageFilename(archivePath, entryNames);
-                    if (entryName == null) return string.Empty;
-                    var entry = archive.Entries.Single(e => e.Key == entryName);
+                    if (entryName == null)
+                    {
+                        rar.Dispose();
+                        return null;
+                    }
 
-                    using var stream = entry.OpenEntryStream();
-                    return imageService.WriteCoverThumbnail(stream, fileName, outputDirectory, format, size);
+                    var entry = rar.Entries.Single(e => e.Key == entryName);
+                    return new OpenedCover(new ImageSource.FromStream(entry.OpenEntryStream()), rar);
                 }
                 case ArchiveLibrary.NotSupported:
-                    logger.LogWarning("[GetCoverImage] This archive cannot be read: {ArchivePath}. Defaulting to no cover image", archivePath);
-                    return string.Empty;
+                    logger.LogWarning("[OpenCover] This archive cannot be read: {ArchivePath}. Defaulting to no cover image", archivePath);
+                    return null;
                 default:
-                    logger.LogWarning("[GetCoverImage] There was an exception when reading archive stream: {ArchivePath}. Defaulting to no cover image", archivePath);
-                    return string.Empty;
+                    logger.LogWarning("[OpenCover] There was an exception when reading archive stream: {ArchivePath}. Defaulting to no cover image", archivePath);
+                    return null;
             }
         }
         catch (Exception ex)
         {
-            logger.LogWarning(ex, "[GetCoverImage] There was an exception when reading archive stream: {ArchivePath}. Defaulting to no cover image", archivePath);
+            archive?.Dispose();
+            logger.LogWarning(ex, "[OpenCover] There was an exception when reading archive stream: {ArchivePath}. Defaulting to no cover image", archivePath);
             mediaErrorService.ReportMediaIssue(archivePath, MediaErrorProducer.ArchiveService, MediaErrorReason.CoverFailed, ex);
         }
 
-        return string.Empty;
+        return null;
     }
 
     /// <summary>
@@ -405,7 +408,7 @@ public class ArchiveService(
                     using var archive = ArchiveFactory.OpenArchive(archivePath);
                     var entry = archive.Entries.FirstOrDefault(entry => entry.Key == ComicInfoFilename) ??
                         archive.Entries.FirstOrDefault(entry =>
-                        IsComicInfoArchiveEntry(Path.GetDirectoryName(entry.Key), entry.Key));
+                        IsComicInfoArchiveEntry(entry.Key, Path.GetFileName(entry.Key) ?? string.Empty));
 
                     if (entry != null)
                     {
@@ -484,19 +487,24 @@ public class ArchiveService(
     {
         Directory.CreateDirectory(extractPath);
         var pages = entries.OrderByNatural(e => e.Key!.Replace('\\', '/'), StringComparer.OrdinalIgnoreCase).ToList();
+        var flat = pages.All(e => e.Key is {Length: > 0 and < 180} && e.Key.IndexOfAny(['/', '\\', ':']) < 0)
+            && pages.Select(e => e.Key).Distinct(StringComparer.OrdinalIgnoreCase).Count() == pages.Count;
         if (pages.Count > MaxPageEntries || pages.Sum(e => e.Size) > MaxExpandedBytes)
             throw new InvalidDataException("Archive expansion budget exceeded");
         long written = 0;
         for (var index = 0; index < pages.Count; index++)
         {
             using var input = pages[index].OpenEntryStream();
-            CopyPage(input, Path.Join(extractPath, $"{index:D8}{Path.GetExtension(pages[index].Key)}"), pages[index].Size, ref written);
+            CopyPage(input, Path.Join(extractPath, flat ? pages[index].Key! : $"{index:D8}{Path.GetExtension(pages[index].Key)}"), pages[index].Size, ref written);
         }
     }
 
     private void ExtractArchiveEntries(ZipArchive archive, string extractPath)
     {
         var pages = OrderedPages(archive);
+        // Retain simple unique basenames. Nested or colliding entries need stable page numbers.
+        var flat = pages.All(e => e.FullName == e.Name && e.Name.IndexOfAny(['/', '\\', ':']) < 0 && e.Name.Length < 180)
+            && pages.Select(e => e.Name).Distinct(StringComparer.OrdinalIgnoreCase).Count() == pages.Count;
         if (pages.Count > MaxPageEntries || pages.Sum(e => e.Length) > MaxExpandedBytes)
             throw new InvalidDataException("Archive expansion budget exceeded");
         Directory.CreateDirectory(extractPath);
@@ -504,7 +512,7 @@ public class ArchiveService(
         for (var index = 0; index < pages.Count; index++)
         {
             using var input = pages[index].Open();
-            CopyPage(input, Path.Join(extractPath, $"{index:D8}{Path.GetExtension(pages[index].FullName)}"), pages[index].Length, ref written);
+            CopyPage(input, Path.Join(extractPath, flat ? pages[index].Name : $"{index:D8}{Path.GetExtension(pages[index].FullName)}"), pages[index].Length, ref written);
         }
     }
 

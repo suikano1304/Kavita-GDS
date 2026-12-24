@@ -5,7 +5,6 @@ using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using AutoMapper;
-using EasyCaching.Core;
 using Hangfire;
 using Kavita.API.Database;
 using Kavita.API.Repositories;
@@ -24,10 +23,8 @@ using Kavita.Models.DTOs.SignalR;
 using Kavita.Models.DTOs.System;
 using Kavita.Models.Entities;
 using Kavita.Models.Entities.Enums;
-using Kavita.Models.Entities.Metadata;
 using Kavita.Models.Entities.User;
 using Kavita.Models.Extensions;
-using Kavita.Models.Scanner;
 using Kavita.Server.Attributes;
 using Kavita.Services.Extensions;
 using Kavita.Services.Scanner;
@@ -48,13 +45,10 @@ public class LibraryController(
     ITaskScheduler taskScheduler,
     IUnitOfWork unitOfWork,
     IEventHub eventHub,
-    ILibraryWatcher libraryWatcher,
-    IEasyCachingProviderFactory cachingProviderFactory,
+    IFolderWatchService folderWatchService,
     ILocalizationService localizationService)
     : BaseApiController
 {
-    private readonly IEasyCachingProvider _libraryCacheProvider = cachingProviderFactory.GetCachingProvider(EasyCacheProfiles.Library);
-    private const string CacheKey = "library_";
 
     /// <summary>
     /// Creates a new Library. Upon library creation, adds new library to all Admin accounts.
@@ -74,8 +68,7 @@ public class LibraryController(
         ValidateMetadataProvider(dto.Type, dto.MetadataProvider);
 
         var library = new LibraryBuilder(dto.Name, dto.Type)
-            .WithFolders(dto.Folders.Select(x => new FolderPath {Path = x}).Distinct().ToList())
-            .WithFolderWatching(dto.FolderWatching)
+            .WithFolderWatchMode(dto.FolderWatchMode ?? FolderWatchMode.Automatic)
             .WithIncludeInDashboard(dto.IncludeInDashboard)
             .WithManageCollections(dto.ManageCollections)
             .WithManageReadingLists(dto.ManageReadingLists)
@@ -84,6 +77,7 @@ public class LibraryController(
             .WithEnableMetadata(dto.EnableMetadata)
             .WithMetadataProvider(dto.MetadataProvider)
             .Build();
+        library.SyncFolders(dto.Folders);
 
         library.LibraryFileTypes = dto.FileGroupTypes
             .Select(t => new LibraryFileTypeGroup() {FileTypeGroup = t, LibraryId = library.Id})
@@ -106,7 +100,7 @@ public class LibraryController(
 
         unitOfWork.LibraryRepository.Add(library);
 
-        var admins = (await unitOfWork.UserRepository.GetAdminUsersAsync(ct)).ToList();
+        var admins = (await unitOfWork.UserRepository.GetAdminUsersAsync(AppUserIncludes.SideNavStreams, ct)).ToList();
         foreach (var admin in admins)
         {
             admin.Libraries ??= [];
@@ -117,39 +111,16 @@ public class LibraryController(
 
         logger.LogInformation("Created a new library: {LibraryName}", library.Name.Sanitize());
 
-        // Restart Folder watching if on
-        var settings = await unitOfWork.SettingsRepository.GetSettingsDtoAsync(ct);
-        if (settings.EnableFolderWatching)
+        foreach (var admin in admins)
         {
-            await libraryWatcher.RestartWatching();
-        }
-
-        // Assign all the necessary users with this library side nav
-        var userIds = admins.Select(u => u.Id).ToList();
-        var userNeedingNewLibrary = (await unitOfWork.UserRepository.GetAllUsersAsync(AppUserIncludes.SideNavStreams, ct: ct))
-            .Where(u => userIds.Contains(u.Id))
-            .ToList();
-
-        foreach (var user in userNeedingNewLibrary)
-        {
-            user.CreateSideNavFromLibrary(library);
-            unitOfWork.UserRepository.Update(user);
+            admin.CreateSideNavFromLibrary(library);
         }
 
         if (!await unitOfWork.CommitAsync(ct)) return BadRequest(await localizationService.TranslateAsync(UserId, "generic-library"));
 
-        // I added this twice as some users were having issues where their new library wasn't added to the side nav.
-        // I wasn't able to reproduce but could validate it didn't happen with this extra commit. (https://github.com/Kareadita/Kavita/issues/4248)
-        if (unitOfWork.HasChanges())
+        if (library.FolderWatchMode != FolderWatchMode.Off)
         {
-            await unitOfWork.CommitAsync(ct);
-        }
-
-        await _libraryCacheProvider.RemoveByPrefixAsync(CacheKey, ct);
-
-        if (library.FolderWatching)
-        {
-            await libraryWatcher.RestartWatching();
+            await folderWatchService.RestartWatching();
         }
 
         ScanJobQueue.Enqueue(() => taskScheduler.EnqueueScanLibrary(library.Id, false));
@@ -168,9 +139,8 @@ public class LibraryController(
     /// <returns></returns>
     [HttpGet("list")]
     [Authorize(Policy = PolicyGroups.AdminPolicy)]
-    public ActionResult<IEnumerable<DirectoryDto>> GetDirectories(string? path)
+    public async Task<ActionResult<IEnumerable<DirectoryDto>>> GetDirectories(string? path)
     {
-        var ct = HttpContext.RequestAborted;
         if (string.IsNullOrEmpty(path))
         {
             return Ok(Directory.GetLogicalDrives().Select(d => new DirectoryDto()
@@ -182,27 +152,74 @@ public class LibraryController(
 
         if (path.Contains("..")) return BadRequest();
 
-        if (!Directory.Exists(path)) return Ok(directoryService.ListDirectory(Path.GetDirectoryName(path)!));
+        try
+        {
+            if (!Directory.Exists(path)) return Ok(directoryService.ListDirectory(Path.GetDirectoryName(path)!).ToList());
 
-        return Ok(directoryService.ListDirectory(path));
+            return Ok(directoryService.ListDirectory(path).ToList());
+        }
+        catch (UnauthorizedAccessException)
+        {
+            return BadRequest(await localizationService.TranslateAsync(UserId, "folder-unreadable"));
+        }
     }
 
     /// <summary>
-    /// For each root, checks if there are any supported files at root to warn the user during library creation about an invalid setup
+    /// For each root, what the server sees there: missing, unreadable, empty, files at the root, and files per type,
+    /// so the admin can be warned before saving a library that would scan nothing
     /// </summary>
-    /// <returns></returns>
-    [HttpPost("has-files-at-root")]
+    /// <remarks>This is built just for the Kavita UI</remarks>
+    [HttpPost("check-folders")]
     [Authorize(Policy = PolicyGroups.AdminPolicy)]
-    public ActionResult<IList<string>> AnyFilesAtRoot(CheckForFilesInFolderRootsDto dto)
+    public ActionResult<IList<FolderCheckDto>> CheckFolders(CheckFoldersDto dto)
+    {
+        // Only a whole ".." segment climbs out; a series folder can be named "Re..Zero"
+        if (dto.Roots.Any(r => r.Split('/', '\\').Contains(".."))) return BadRequest();
+
+        var ct = HttpContext.RequestAborted;
+        return Ok(dto.Roots.Select(root => directoryService.CheckFolder(root, dto.ExcludePatterns, dto.LibraryType, ct)).ToList());
+    }
+
+    /// <summary>
+    /// Whether the user can see any series. When they can't and are an admin, also each library's last scan outcome,
+    /// with folder checks for libraries that scanned fine but found nothing
+    /// </summary>
+    /// <remarks>This is built just for the Kavita UI</remarks>
+    [HttpGet("empty-state")]
+    public async Task<ActionResult<LibraryEmptyStateDto>> GetEmptyState()
     {
         var ct = HttpContext.RequestAborted;
-        var foldersWithFilesAtRoot = dto.Roots
-            .Where(root => directoryService
-                .GetFilesWithCertainExtensions(root, Parser.SupportedExtensions, SearchOption.TopDirectoryOnly)
-                .Any())
-            .ToList();
+        if (await unitOfWork.SeriesRepository.HasAnySeriesForUserAsync(UserId, ct))
+        {
+            return Ok(new LibraryEmptyStateDto { HasSeries = true });
+        }
 
-        return Ok(foldersWithFilesAtRoot);
+        if (!User.IsInRole(PolicyConstants.AdminRole)) return Ok(new LibraryEmptyStateDto());
+
+        var libraries = await unitOfWork.LibraryRepository.GetLibrariesAsync(
+            LibraryIncludes.Folders | LibraryIncludes.ExcludePatterns | LibraryIncludes.FileTypes, track: false, ct: ct);
+        var scanJobs = ScanJobQueue.Read().Jobs;
+
+        return Ok(new LibraryEmptyStateDto
+        {
+            Libraries = libraries
+                .OrderBy(l => l.Name, StringComparer.OrdinalIgnoreCase)
+                .Select(l => new LibraryEmptyStateDto.EmptyLibraryDto(l.Id, l.Name, l.ScanInfo.LastOutcome,
+                    l.LibraryFileTypes.Select(t => t.FileTypeGroup).ToList(),
+                    l.ScanInfo.LastOutcome == ScanOutcome.CompletedEmpty
+                        ? CheckLibraryFolders(l, ct)
+                        : [],
+                    scanJobs.HasLibraryScan(l.Id)))
+                .ToList(),
+        });
+    }
+
+    private List<FolderCheckDto> CheckLibraryFolders(Library library, CancellationToken ct)
+    {
+        var excludePatterns = library.LibraryExcludePatterns.Select(p => p.Pattern).ToList();
+        return library.Folders
+            .Select(f => directoryService.CheckFolder(f.Path, excludePatterns, library.Type, ct))
+            .ToList();
     }
 
     /// <summary>
@@ -254,19 +271,13 @@ public class LibraryController(
     }
 
     /// <summary>
-    /// Get all libraries a giver username has access to. And cache them for 24h
+    /// Get all libraries a given username has access to
     /// </summary>
     /// <param name="username"></param>
     /// <returns></returns>
-    private async Task<IList<LibraryDto>> GetLibrariesForUser(string username, CancellationToken ct = default)
+    private Task<IList<LibraryDto>> GetLibrariesForUser(string username, CancellationToken ct = default)
     {
-        var cacheKey = CacheKey + username;
-        var result = await _libraryCacheProvider.GetAsync<IList<LibraryDto>>(cacheKey, ct);
-        if (result.HasValue) return result.Value;
-
-        var ret = await unitOfWork.LibraryRepository.GetLibraryDtosForUsernameAsync(username, ct);
-        await _libraryCacheProvider.SetAsync(CacheKey, ret, TimeSpan.FromHours(24), ct);
-        return ret;
+        return unitOfWork.LibraryRepository.GetLibraryDtosForUsernameAsync(username, ct);
     }
 
     /// <summary>
@@ -329,8 +340,6 @@ public class LibraryController(
         if (await unitOfWork.CommitAsync(ct))
         {
             logger.LogInformation("Added: {SelectedLibraries} to {UserId}", libraryString.Sanitize(), user.Id);
-            // Bust cache
-            await _libraryCacheProvider.RemoveByPrefixAsync(CacheKey, ct);
 
             unitOfWork.UserRepository.Update(user);
 
@@ -354,6 +363,34 @@ public class LibraryController(
         if (libraryId <= 0) return BadRequest(await localizationService.TranslateAsync(UserId, "greater-0", "libraryId"));
         await taskScheduler.EnqueueScanLibrary(libraryId, force);
         return Ok();
+    }
+
+    /// <summary>
+    /// Watches the library again after its watcher missed a change or kept failing
+    /// </summary>
+    [HttpPost("folder-watch/retry")]
+    [Authorize(Policy = PolicyGroups.AdminPolicy)]
+    [LibraryAccess]
+    public async Task<ActionResult<FolderWatchStatusDto>> RetryFolderWatch(int libraryId)
+    {
+        var status = await folderWatchService.RetryAsync(libraryId);
+        if (status == null) return NotFound();
+
+        return Ok(status);
+    }
+
+    /// <summary>
+    /// How the library notices changes now and why
+    /// </summary>
+    [HttpGet("watch-status")]
+    [Authorize(Policy = PolicyGroups.AdminPolicy)]
+    [LibraryAccess]
+    public async Task<ActionResult<FolderWatchStatusDto>> GetWatchStatus(int libraryId)
+    {
+        var status = await folderWatchService.GetStatusAsync(libraryId);
+        if (status == null) return NotFound();
+
+        return Ok(status);
     }
 
     /// <summary>
@@ -435,7 +472,7 @@ public class LibraryController(
                 DefaultLanguage = sourceLibrary.DefaultLanguage,
                 MetadataProvider = sourceLibrary.MetadataProvider,
                 ExcludePatterns = sourceLibrary.LibraryExcludePatterns.Select(p => p.Pattern).ToList(),
-                FolderWatching = sourceLibrary.FolderWatching,
+                FolderWatchMode = sourceLibrary.FolderWatchMode,
                 ManageCollections = sourceLibrary.ManageCollections,
                 FileGroupTypes = sourceLibrary.LibraryFileTypes.Select(t => t.FileTypeGroup).ToList(),
                 IncludeInDashboard = sourceLibrary.IncludeInDashboard,
@@ -446,9 +483,9 @@ public class LibraryController(
 
         await unitOfWork.CommitAsync(ct);
 
-        if (sourceLibrary.FolderWatching)
+        if (sourceLibrary.FolderWatchMode != FolderWatchMode.Off)
         {
-            BackgroundJob.Enqueue(() => libraryWatcher.RestartWatching());
+            BackgroundJob.Enqueue(() => folderWatchService.RestartWatching());
         }
 
         return Ok();
@@ -478,15 +515,7 @@ public class LibraryController(
 
         dto.FolderPath = Parser.NormalizePath(dto.FolderPath);
 
-        var libraryFolder = (await unitOfWork.LibraryRepository.GetLibraryDtosAsync(ct))
-            .SelectMany(l => l.Folders)
-            .Distinct()
-            .Select(Parser.NormalizePath);
-
-        var seriesFolder = directoryService.FindHighestDirectoriesFromFiles(libraryFolder, [dto.FolderPath]);
-
-        var folder = seriesFolder.Keys.Count == 1 ? seriesFolder.Keys.First() : dto.FolderPath;
-        await taskScheduler.EnqueueScanFolderAsync(new ScanFolderRequest(folder, dto.FolderPath, dto.AbortOnNoSeriesMatch), TimeSpan.Zero);
+        await taskScheduler.EnqueueScanFolderFromApiAsync(dto.FolderPath, dto.AbortOnNoSeriesMatch);
 
         return Ok();
     }
@@ -556,8 +585,7 @@ public class LibraryController(
 
     private async Task<bool> DeleteLibrary(int libraryId, int userId, CancellationToken ct = default)
     {
-        var series = await unitOfWork.SeriesRepository.GetSeriesForLibraryIdAsync(libraryId, ct: ct);
-        var seriesIds = series.Select(x => x.Id).ToArray();
+        var seriesIds = await unitOfWork.SeriesRepository.GetSeriesIdsForLibraryIdAsync(libraryId, ct);
         var chapterIds =
             await unitOfWork.SeriesRepository.GetChapterIdsForSeriesAsync(seriesIds, ct);
 
@@ -575,16 +603,6 @@ public class LibraryController(
                 throw new KavitaException(await localizationService.TranslateAsync(userId, "library-doesnt-exist"));
             }
 
-
-            // Due to a bad schema that I can't figure out how to fix, we need to erase all RelatedSeries before we delete the library
-            // Aka SeriesRelation has an invalid foreign key
-            foreach (var s in await unitOfWork.SeriesRepository.GetSeriesForLibraryIdAsync(library.Id, SeriesIncludes.Related, ct))
-            {
-                s.Relations = new List<SeriesRelation>();
-                unitOfWork.SeriesRepository.Update(s);
-            }
-            await unitOfWork.CommitAsync(ct);
-
             unitOfWork.LibraryRepository.Delete(library);
 
             var streams = await unitOfWork.UserRepository.GetSideNavStreamsByLibraryId(library.Id, ct);
@@ -593,7 +611,6 @@ public class LibraryController(
 
             await unitOfWork.CommitAsync(ct);
 
-            await _libraryCacheProvider.RemoveByPrefixAsync(CacheKey, ct);
             await eventHub.SendMessageAsync(MessageFactory.SideNavUpdate,
                 MessageFactory.SideNavUpdateEvent(userId), false, ct);
 
@@ -604,7 +621,7 @@ public class LibraryController(
                 taskScheduler.CleanupChapters(chapterIds);
             }
 
-            BackgroundJob.Enqueue(() => libraryWatcher.RestartWatching());
+            BackgroundJob.Enqueue(() => folderWatchService.RestartWatching());
 
             foreach (var seriesId in seriesIds)
             {
@@ -666,24 +683,22 @@ public class LibraryController(
         if (await unitOfWork.LibraryRepository.LibraryExists(newName, ct) && !library.Name.Equals(newName))
             return BadRequest(await localizationService.TranslateAsync(userId, "library-name-exists"));
 
-        var originalFoldersCount = library.Folders.Count;
-
         library.Name = newName;
         library.NormalizedName = newName.ToNormalized();
-        library.Folders = dto.Folders.Select(s => new FolderPath() {Path = s}).Distinct().ToList();
+        var foldersUpdate = library.SyncFolders(dto.Folders);
 
         var typeUpdate = library.Type != dto.Type;
-        var folderWatchingUpdate = library.FolderWatching != dto.FolderWatching;
+        var folderWatchingUpdate = dto.FolderWatchMode.HasValue && library.FolderWatchMode != dto.FolderWatchMode;
         UpdateLibrarySettings(dto, library);
 
         if (!await unitOfWork.CommitAsync(ct)) return BadRequest(await localizationService.TranslateAsync(userId, "generic-library-update"));
 
-        if (folderWatchingUpdate || originalFoldersCount != dto.Folders.Count() || typeUpdate)
+        if (folderWatchingUpdate || foldersUpdate || typeUpdate)
         {
-            BackgroundJob.Enqueue(() => libraryWatcher.RestartWatching());
+            BackgroundJob.Enqueue(() => folderWatchService.RestartWatching());
         }
 
-        if (originalFoldersCount != dto.Folders.Count() || typeUpdate)
+        if (foldersUpdate || typeUpdate)
         {
             await taskScheduler.EnqueueScanLibrary(library.Id);
         }
@@ -693,8 +708,6 @@ public class LibraryController(
 
         await eventHub.SendMessageAsync(MessageFactory.SideNavUpdate,
             MessageFactory.SideNavUpdateEvent(userId), false, ct);
-
-        await _libraryCacheProvider.RemoveByPrefixAsync(CacheKey, ct);
 
         return Ok(await unitOfWork.LibraryRepository.GetLibraryDtoByIdAsync(library.Id, ct));
 
@@ -747,7 +760,10 @@ public class LibraryController(
 
         ValidateMetadataProvider(library.Type, dto.MetadataProvider);
 
-        library.FolderWatching = dto.FolderWatching;
+        if (dto.FolderWatchMode.HasValue)
+        {
+            library.FolderWatchMode = dto.FolderWatchMode.Value;
+        }
         library.IncludeInDashboard = dto.IncludeInDashboard;
         library.IncludeInSearch = dto.IncludeInSearch;
         library.ManageCollections = dto.ManageCollections;

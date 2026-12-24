@@ -56,7 +56,7 @@ public class MigrateProgressToReadingSessions : ManualMigration
         return new AppUserReadingSessionActivityData
         {
             ChapterId = progress.ChapterId,
-            VolumeId = progress.VolumeId,
+            VolumeId = chapter.VolumeId,
             SeriesId = progress.SeriesId,
             LibraryId = progress.LibraryId,
             StartPage = 0,
@@ -78,7 +78,7 @@ public class MigrateProgressToReadingSessions : ManualMigration
     }
 
     protected override string MigrationName => nameof(MigrateProgressToReadingSessions);
-    protected override async Task ExecuteAsync(DataContext context, ILogger<Program> logger)
+    protected override async Task ExecuteAsync(DataContext context, ILogger logger)
     {
         try
         {

@@ -74,6 +74,7 @@ export enum SettingsTabId {
   Customize = 'customize',
   CBLImport = 'cbl-import',
   RemapRules = 'remap-rules',
+  Kobo = 'kobo',
 }
 
 export enum SettingSectionId {
@@ -252,6 +253,7 @@ export class PreferenceNavComponent implements AfterViewInit {
           new SideNavItem(SettingsTabId.ReadingProfiles),
           new SideNavItem(SettingsTabId.Customize, [], undefined, [Role.ReadOnly]),
           new SideNavItem(SettingsTabId.Clients),
+          new SideNavItem(SettingsTabId.Kobo),
           new SideNavItem(SettingsTabId.Theme),
           new SideNavItem(SettingsTabId.Font),
           new SideNavItem(SettingsTabId.Devices),
@@ -303,7 +305,7 @@ export class PreferenceNavComponent implements AfterViewInit {
           SideNavItem.kPlusOnly(SettingsTabId.ManageUserTokens, [Role.Admin]),
           SideNavItem.kPlusOnly(SettingsTabId.Metadata, [Role.Admin]),
           SideNavItem.kPlusOnly(SettingsTabId.MatchedMetadata, [Role.Admin], this.matchedMetadataBadgeCount),
-          SideNavItem.kPlusOnly(SettingsTabId.ManageKavitaPlusActivity),
+          SideNavItem.kPlusOnly(SettingsTabId.ManageKavitaPlusActivity, [Role.Admin]),
           SideNavItem.kPlusOnly(SettingsTabId.MyActivity, [], this.scrobblingFailuresBadgeCount),
           SideNavItem.kPlusOnly(SettingsTabId.ScrobblingHolds),
           SideNavItem.kPlusOnly(SettingsTabId.Scrobbling, [Role.Admin], this.scrobblingErrorBadgeCount),

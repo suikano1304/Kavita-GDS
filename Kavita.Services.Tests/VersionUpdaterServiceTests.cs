@@ -5,6 +5,7 @@ using Kavita.API.Services.SignalR;
 using Kavita.Common.EnvironmentInfo;
 using Kavita.Models.DTOs.SignalR;
 using Kavita.Models.DTOs.Update;
+using Microsoft.Extensions.Caching.Memory;
 using Microsoft.Extensions.Logging;
 using NSubstitute;
 
@@ -26,7 +27,10 @@ public class VersionUpdaterServiceTests : IDisposable
         Directory.CreateDirectory(_tempPath);
         _directoryService.LongTermCacheDirectory.Returns(_tempPath);
 
-        _service = new VersionUpdaterService(_logger, _eventHub, _directoryService);
+        var fileCacheService = new FileCacheService(_directoryService, Substitute.For<ILogger<FileCacheService>>());
+        var githubApiService = new GithubApiService(fileCacheService, new MemoryCache(new MemoryCacheOptions()),
+            Substitute.For<ILogger<GithubApiService>>());
+        _service = new VersionUpdaterService(_logger, _eventHub, githubApiService, fileCacheService);
 
         // Setup HTTP testing
         _httpTest = new HttpTest();
@@ -241,8 +245,8 @@ public class VersionUpdaterServiceTests : IDisposable
         });
 
         // Create cache file
-        Directory.CreateDirectory(Path.Combine(_tempPath, "update"));
-        var cacheFilePath = Path.Combine(_tempPath, "update", "github_releases_cache.json");
+        Directory.CreateDirectory(Path.Combine(_tempPath, FileCacheService.VersionDirectory));
+        var cacheFilePath = Path.Combine(_tempPath, FileCacheService.VersionDirectory, "releases.json");
         await File.WriteAllTextAsync(cacheFilePath, System.Text.Json.JsonSerializer.Serialize(releases));
         File.SetLastWriteTimeUtc(cacheFilePath, DateTime.UtcNow); // Ensure it's fresh
 
@@ -386,7 +390,7 @@ public class VersionUpdaterServiceTests : IDisposable
             published_at = DateTime.UtcNow.ToString("o")
         };
 
-        _httpTest.RespondWithJson(githubResponse);
+        _httpTest.RespondWithJson(new List<object> { githubResponse });
 
 
         var result = await _service.CheckForUpdate();
@@ -439,5 +443,98 @@ public class VersionUpdaterServiceTests : IDisposable
 
         Assert.NotNull(result);
         Assert.True(result[0].IsOnNightlyInRelease);
+    }
+
+    [Fact]
+    public async Task GetAllReleases_ServesStaleCache_WhenGithubFails()
+    {
+        await WriteReleasesCache(TimeSpan.FromHours(3), "0.7.0", "0.6.0");
+        _httpTest.RespondWith("{\"message\":\"API rate limit exceeded\"}", 403, RateLimitExhaustedHeaders());
+
+        var result = await _service.GetAllReleases();
+
+        Assert.Equal(2, result.Count);
+        Assert.Equal("0.7.0", result[0].UpdateVersion);
+    }
+
+    [Fact]
+    public async Task GetAllReleases_DoesNotFetchNightlies_OnStableBuild()
+    {
+        _httpTest.RespondWithJson(new List<object> { Release(BuildInfo.Version.ToString(), 1), Release("0.6.0", 10) });
+
+        var result = await _service.GetAllReleases();
+
+        Assert.Equal(2, result.Count);
+        Assert.Single(_httpTest.CallLog);
+    }
+
+    [Fact]
+    public async Task CheckForUpdate_WrapsBareVideoAsset_InVideoTag()
+    {
+        const string videoUrl = "https://github.com/user-attachments/assets/8f33cf39-0f96-4a31-b409-50513eb8657e";
+        const string imageUrl = "https://github.com/user-attachments/assets/251595ad-3de4-49d8-b538-a9c31ccbdb60";
+        var body = $"{videoUrl}\r\n\r\nKobo sync is here.\r\n\r\n<img width=\"2160\" height=\"2880\" alt=\"kobo books\" src=\"{imageUrl}\" />\r\n\r\n# Added\r\n- Added: Kobo sync";
+        _httpTest.RespondWithJson(new List<object> { Release("0.6.0", 1, body) });
+
+        var result = await _service.CheckForUpdate();
+
+        Assert.NotNull(result);
+        var expectedVideo = $"<video src=\"{videoUrl}\" controls muted preload=\"metadata\"></video>";
+        Assert.Contains(expectedVideo, result.BlogPart);
+        Assert.Contains(expectedVideo, result.UpdateBody);
+        Assert.DoesNotContain($"<video src=\"{imageUrl}\"", result.BlogPart);
+        Assert.Contains($"src=\"{imageUrl}\"", result.BlogPart);
+    }
+
+    [Fact]
+    public async Task CheckForUpdate_LeavesInlineAssetLink_Alone()
+    {
+        const string url = "https://github.com/user-attachments/assets/8f33cf39-0f96-4a31-b409-50513eb8657e";
+        _httpTest.RespondWithJson(new List<object> { Release("0.6.0", 1, $"See {url} for a demo\n\n# Added\n- Feature") });
+
+        var result = await _service.CheckForUpdate();
+
+        Assert.NotNull(result);
+        Assert.DoesNotContain("<video", result.BlogPart);
+    }
+
+    private static object Release(string version, int daysAgo, string body = "# Added\n- Feature")
+    {
+        return new
+        {
+            tag_name = $"v{version}",
+            name = $"Release {version}",
+            body,
+            html_url = $"https://github.com/Kareadita/Kavita/releases/tag/v{version}",
+            published_at = DateTime.UtcNow.AddDays(-daysAgo).ToString("o")
+        };
+    }
+
+    private async Task WriteReleasesCache(TimeSpan age, params string[] versions)
+    {
+        var releases = versions.Select((v, i) => new UpdateNotificationDto
+        {
+            UpdateVersion = v,
+            CurrentVersion = "0.5.0.0",
+            PublishDate = DateTime.UtcNow.AddDays(-i).ToString("o"),
+            UpdateBody = string.Empty,
+            UpdateTitle = $"Release {v}",
+            UpdateUrl = string.Empty
+        }).ToList();
+
+        Directory.CreateDirectory(Path.Combine(_tempPath, FileCacheService.VersionDirectory));
+        var cacheFilePath = Path.Combine(_tempPath, FileCacheService.VersionDirectory, "releases.json");
+        await File.WriteAllTextAsync(cacheFilePath, System.Text.Json.JsonSerializer.Serialize(releases));
+        File.SetLastWriteTimeUtc(cacheFilePath, DateTime.UtcNow - age);
+    }
+
+    private static Dictionary<string, string> RateLimitExhaustedHeaders()
+    {
+        return new Dictionary<string, string>
+        {
+            { "X-RateLimit-Limit", "60" },
+            { "X-RateLimit-Remaining", "0" },
+            { "X-RateLimit-Reset", DateTimeOffset.UtcNow.AddHours(1).ToUnixTimeSeconds().ToString() }
+        };
     }
 }

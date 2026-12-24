@@ -15,8 +15,8 @@ using Kavita.Models.Entities;
 using Kavita.Models.Entities.Enums;
 using Kavita.Services.Helpers;
 using Kavita.Services.Scanner;
+using Kavita.Models.Images;
 using Microsoft.Extensions.Logging;
-using NetVips;
 
 namespace Kavita.Services;
 
@@ -26,7 +26,8 @@ public class CacheService(
     IDirectoryService directoryService,
     IReadingItemService readingItemService,
     IBookmarkService bookmarkService,
-    ILocalizationService localizationService)
+    ILocalizationService localizationService,
+    IImagePipeline imagePipeline)
     : ICacheService
 {
     private static readonly ConcurrentDictionary<int, SemaphoreSlim> ExtractLocks = new();
@@ -71,32 +72,25 @@ public class CacheService(
             return ArraySegment<FileDimensionDto>.Empty;
         }
 
-        var dimensions = new List<FileDimensionDto>();
-        var originalCacheSize = Cache.MaxFiles;
-        try
+        var dimensions = new List<FileDimensionDto>(files.Length);
+        for (var i = 0; i < files.Length; i++)
         {
-            Cache.MaxFiles = 0;
-            for (var i = 0; i < files.Length; i++)
+            var file = files[i];
+            if (imagePipeline.Inspect(new ImageSource.FromFile(file)) is not { } header)
             {
-                var file = files[i];
-                using var image = Image.NewFromFile(file, memory: false, access: Enums.Access.SequentialUnbuffered);
-                dimensions.Add(new FileDimensionDto()
-                {
-                    PageNumber = i,
-                    Height = image.Height,
-                    Width = image.Width,
-                    IsWide = image.Width > image.Height,
-                    FileName = file.Replace(cachePath, string.Empty)
-                });
+                logger.LogError("There was an error calculating image dimensions for {CachePath}, {File} is not a readable image",
+                    cachePath, file);
+                break;
             }
-        }
-        catch (Exception ex)
-        {
-            logger.LogError(ex, "There was an error calculating image dimensions for {CachePath}", cachePath);
-        }
-        finally
-        {
-            Cache.MaxFiles = originalCacheSize;
+
+            dimensions.Add(new FileDimensionDto()
+            {
+                PageNumber = i,
+                Height = header.Height,
+                Width = header.Width,
+                IsWide = header.Width > header.Height,
+                FileName = file.Replace(cachePath, string.Empty)
+            });
         }
 
         return dimensions;
@@ -191,6 +185,18 @@ public class CacheService(
             {
                 if (directoryService.Exists(staging)) directoryService.ClearAndDeleteDirectory(staging);
             }
+
+            var files = chapter?.Files.ToList();
+            try
+            {
+                await ExtractChapterFiles(extractPath, files, extractPdfToImages);
+            }
+            catch
+            {
+                // Pages left behind would pass the check above on the next open, serving a partial chapter
+                directoryService.ClearAndDeleteDirectory(extractPath);
+                throw;
+            }
         } finally {
             extractLock.Release();
         }
@@ -259,6 +265,35 @@ public class CacheService(
             gate.Wait();
             try { directoryService.ClearAndDeleteDirectory(GetCachePath(chapter)); }
             finally { gate.Release(); }
+        }
+    }
+
+    /// <summary>
+    /// Wipes the whole page cache directory, except chapters tied to currently active
+    /// reading sessions, so a scan never deletes pages out from under a live reader.
+    /// Skipped chapters are cleaned by a later scan once their sessions close.
+    /// </summary>
+    public async Task CleanupCacheExceptActiveChaptersAsync()
+    {
+        var keepPaths = (await unitOfWork.ChapterRepository.GetActiveReadingChapterIdsAsync())
+            .Select(GetCachePath)
+            .Select(NormalizeDirPath)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+        foreach (var dir in directoryService.GetDirectories(directoryService.CacheDirectory))
+        {
+            if (keepPaths.Contains(NormalizeDirPath(dir)))
+            {
+                logger.LogTrace("Skipping cache cleanup for {Directory} with an active reading session", dir);
+                continue;
+            }
+            directoryService.ClearAndDeleteDirectory(dir);
+        }
+
+        static string NormalizeDirPath(string path)
+        {
+            return Parser.NormalizePath(Path.GetFullPath(path)
+                .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar));
         }
     }
 

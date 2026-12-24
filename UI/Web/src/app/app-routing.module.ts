@@ -56,6 +56,7 @@ export const routes: Routes = [
         path: 'person/:name',
         runGuardsAndResolvers: 'always',
         canActivate: [authGuard],
+        data: {reuseRoute: false},
         resolve: { person: personResolver },
         loadComponent: () => import('./person-detail/person-detail.component').then(m => m.PersonDetailComponent)
       },
@@ -72,6 +73,7 @@ export const routes: Routes = [
         pathMatch: 'full',
         title: 'title.reading-lists',
         loadComponent: () => import('./reading-list/_components/reading-lists/reading-lists.component').then(c => c.ReadingListsComponent),
+        runGuardsAndResolvers: 'always',
         resolve: {
           filter: UrlFilterResolver
         }
@@ -80,7 +82,7 @@ export const routes: Routes = [
         path: 'lists/:readingListId',
         runGuardsAndResolvers: 'always',
         canActivate: [authGuard],
-        data: {titleField: 'readingList', titleProp: 'title'},
+        data: {titleField: 'readingList', titleProp: 'title', reuseRoute: false},
         resolve: { readingList: readingListResolver },
         loadComponent: () => import('./reading-list/_components/reading-list-detail/reading-list-detail.component').then(c => c.ReadingListDetailComponent)
       },
@@ -98,19 +100,21 @@ export const routes: Routes = [
           {
             path: 'series/:seriesId',
             pathMatch: 'full',
-            data: {titleField: 'series', titleProp: 'name', titleSuffix: ' Details'},
+            data: {titleField: 'series', titleProp: 'name', titleSuffix: ' Details', reuseRoute: false},
             resolve: { series: seriesResolver },
             loadComponent: () => import('./series-detail/_components/series-detail/series-detail.component').then(c => c.default)
           },
           {
             path: 'series/:seriesId/volume/:volumeId',
             pathMatch: 'full',
+            data: {reuseRoute: false},
             resolve: { series: seriesResolver, volume: volumeResolver },
             loadComponent: () => import('./volume-detail/volume-detail.component').then(c => c.VolumeDetailComponent)
           },
           {
             path: 'series/:seriesId/chapter/:chapterId',
             pathMatch: 'full',
+            data: {reuseRoute: false},
             resolve: { series: seriesResolver, chapter: chapterResolver },
             loadComponent: () => import('./chapter-detail/chapter-detail.component').then(c => c.ChapterDetailComponent)
           },

@@ -31,11 +31,9 @@ public class TaskSchedulerRetimeTests
         JobStorage.Current = new InMemoryStorage();
 
         _taskScheduler = new TaskScheduler(Substitute.For<ICacheService>(), Substitute.For<ILogger<TaskScheduler>>(),
-            Substitute.For<IScannerService>(), Substitute.For<IUnitOfWork>(), Substitute.For<IMetadataService>(),
-            Substitute.For<IBackupService>(), Substitute.For<ICleanupService>(), Substitute.For<IStatsService>(),
+            Substitute.For<IScannerService>(), Substitute.For<IUnitOfWork>(), Substitute.For<IMetadataService>(), Substitute.For<ICleanupService>(), Substitute.For<IStatsService>(),
             Substitute.For<IVersionUpdaterService>(), Substitute.For<IWordCountAnalyzerService>(),
-            Substitute.For<IMediaConversionService>(), Substitute.For<IScrobblingService>(),
-            Substitute.For<ILicenseService>(), Substitute.For<IExternalMetadataService>(),
+            Substitute.For<IScrobblingService>(), Substitute.For<ILicenseService>(), Substitute.For<IExternalMetadataService>(),
             Substitute.For<ISmartCollectionSyncService>(), Substitute.For<IWantToReadSyncService>(), _eventHub,
             Substitute.For<IEmailService>(), Substitute.For<IAuthKeyService>());
     }
@@ -160,9 +158,53 @@ public class TaskSchedulerRetimeTests
         Assert.True(runAt > DateTime.UtcNow.AddSeconds(3));
     }
 
+    [Fact]
+    public void ScanRequestEnd_SchedulesRetime()
+    {
+        EndJob("1", Job.FromExpression<TaskScheduler>(t => t.EnqueueScanSeries(2, 5, false)));
+
+        Assert.Single(ScheduledRetimes());
+    }
+
+    [Fact]
+    public void RetimeEnd_SchedulesNoRetime()
+    {
+        EndJob("1", Job.FromExpression<TaskScheduler>(t => t.RetimeDelayedScans()));
+
+        Assert.Empty(ScheduledRetimes());
+    }
+
+    [Fact]
+    public async Task RequestEndingWithoutAScan_PullsNextRequestForward()
+    {
+        // The series was deleted while its request waited, so the request queues nothing
+        var seriesRequest = BackgroundJob.Schedule<TaskScheduler>(t => t.EnqueueScanSeries(2, 5, false), TimeSpan.FromHours(3));
+        Thread.Sleep(20);
+        var libraryRequest = BackgroundJob.Schedule<TaskScheduler>(t => t.EnqueueScanLibrary(3, false), TimeSpan.FromHours(3));
+
+        await _taskScheduler.RetimeDelayedScans();
+        Assert.Equal(seriesRequest, TaskScheduler.GetScheduledScans(10).Scans[0].JobId);
+
+        BackgroundJob.Delete(seriesRequest);
+        await _taskScheduler.EnqueueScanSeries(2, 5, false);
+        EndJob(seriesRequest, Job.FromExpression<TaskScheduler>(t => t.EnqueueScanSeries(2, 5, false)));
+
+        Assert.Single(ScheduledRetimes());
+        await _taskScheduler.RetimeDelayedScans();
+
+        var next = Assert.Single(TaskScheduler.GetScheduledScans(10).Scans);
+        Assert.Equal(libraryRequest, next.JobId);
+        Assert.True(next.RunAtUtc < DateTime.UtcNow.AddMinutes(2));
+    }
+
     private static void EndScannerJob(string jobId)
     {
-        var endingScan = new BackgroundJob(jobId, Job.FromExpression<ScannerService>(s => s.ScanFolder(null!)), DateTime.UtcNow);
+        EndJob(jobId, Job.FromExpression<ScannerService>(s => s.ScanFolder(null!)));
+    }
+
+    private static void EndJob(string jobId, Job job)
+    {
+        var endingScan = new BackgroundJob(jobId, job, DateTime.UtcNow);
         using var connection = JobStorage.Current.GetConnection();
         var performContext = new PerformContext(JobStorage.Current, connection, endingScan, new JobCancellationToken(false));
 

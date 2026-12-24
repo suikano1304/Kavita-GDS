@@ -1,6 +1,7 @@
 ﻿
 using System;
 using System.IO;
+using Kavita.Common.Extensions;
 using Kavita.Models.Entities.Enums;
 using Kavita.Models.Entities.Interfaces;
 
@@ -19,7 +20,7 @@ public class MangaFile : IEntityDate
     /// <summary>
     /// Absolute path to the archive file
     /// </summary>
-    public required string FilePath { get; set; }
+    public required string FilePath { get; set => field = value.NormalizePath(); }
     /// <summary>
     /// A hash of the document using Koreader's unique hashing algorithm
     /// </summary>
@@ -76,7 +77,7 @@ public class MangaFile : IEntityDate
 
     public void UpdateLastModified()
     {
-        if (FilePath == null) return;
+        if (!File.Exists(FilePath)) return;
         LastModified = File.GetLastWriteTime(FilePath);
         LastModifiedUtc = File.GetLastWriteTimeUtc(FilePath);
         FileLastWriteTimeUtc = LastModifiedUtc;

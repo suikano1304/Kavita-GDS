@@ -18,15 +18,14 @@ import {environment} from "./environments/environment";
 import {AccountService} from "./app/_services/account.service";
 import {catchError, firstValueFrom, of, switchMap, tap} from "rxjs";
 import {provideTranslocoLocale} from "@jsverse/transloco-locale";
-import {LazyLoadImageModule} from "ng-lazyload-image";
 import {getSaver, SAVER} from "./app/_providers/saver.provider";
 import {APP_BASE_HREF, PlatformLocation} from "@angular/common";
-import {provideTranslocoPersistTranslations} from '@jsverse/transloco-persist-translations';
 import {HttpLoader} from "./httpLoader";
 import {clientInfoInterceptor} from "./app/_interceptors/client-info.interceptor";
 import {
   PreloadAllModules,
   provideRouter,
+  RouteReuseStrategy,
   TitleStrategy,
   withComponentInputBinding,
   withInMemoryScrolling,
@@ -34,6 +33,7 @@ import {
   withPreloading
 } from "@angular/router";
 import {KavitaTitleStrategy} from "./app/_services/kavita-title.strategy";
+import {KavitaRouteReuseStrategy} from "./app/_helpers/route-reuse";
 import {routingErrorHandler} from "./app/_interceptors/routing-error.handler";
 import {NgbModalConfig, NgbRatingConfig} from "@ng-bootstrap/ng-bootstrap";
 import {DefaultModalOptions} from "./app/_models/modal/modal-options";
@@ -41,7 +41,7 @@ import {ActivityStoreService} from './app/_services/activity-store.service';
 import {MessageHubService} from "./app/_services/message-hub.service";
 import {DownloadService} from "./app/shared/_services/download.service";
 import {LibraryService} from "./app/_services/library.service";
-import {translocoPrefixKey} from "./libs/transloco-util";
+import {manualMigrationRemovePersistedTranslations} from "./app/_migrations/v0.9.2/manual-migration-remove-persisted-translations";
 import {ToastrModule} from "@openng/ngx-toastr";
 import {AppComponent} from "./app/app.component";
 
@@ -97,6 +97,7 @@ const languageCodes = [
 ];
 
 const translocoOptions = {
+  loader: HttpLoader,
   config: {
     reRenderOnLangChange: true,
     availableLangs: transformLanguageCodes(languageCodes),
@@ -137,6 +138,9 @@ function bootstrapUser() {
   // Created before the hub connects so no message is missed
   inject(ActivityStoreService);
 
+  // Migration: pre v0.9.2 localization cache hashing wasn't working
+  manualMigrationRemovePersistedTranslations();
+
   // Load user from localStorage so refreshAccount() and locale loading can proceed
   const localUser = accountService.getUserFromLocalStorage();
   if (localUser) {
@@ -169,7 +173,6 @@ function bootstrapUser() {
 bootstrapApplication(AppComponent, {
     providers: [
         importProvidersFrom(BrowserModule,
-          LazyLoadImageModule,
           ToastrModule.forRoot({
             positionClass: 'toast-bottom-right',
             preventDuplicates: true,
@@ -188,14 +191,9 @@ bootstrapApplication(AppComponent, {
         provideTranslocoLocale({
           defaultLocale: 'en'
         }),
-        provideTranslocoPersistTranslations({
-          loader: HttpLoader,
-          storage: { useValue: localStorage },
-          ttl: environment.production ? 129600 : 0, // 1.5 days in seconds for prod
-          storageKey: translocoPrefixKey
-        }),
         Title,
         { provide: TitleStrategy, useClass: KavitaTitleStrategy },
+        { provide: RouteReuseStrategy, useClass: KavitaRouteReuseStrategy },
         { provide: SAVER, useFactory: getSaver },
         {
           provide: APP_BASE_HREF,

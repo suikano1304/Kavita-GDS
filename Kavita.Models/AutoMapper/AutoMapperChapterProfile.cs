@@ -4,6 +4,8 @@ using AutoMapper;
 using Kavita.Models.DTOs;
 using Kavita.Models.Entities;
 using Kavita.Models.Entities.Enums;
+using Kavita.Models.Entities.Interfaces;
+using Kavita.Models.Reading;
 
 namespace Kavita.Models.AutoMapper;
 
@@ -17,6 +19,7 @@ public class AutoMapperChapterProfile : Profile
         int userId = 0; // Placeholder will be replaced at runtime
 
         CreateMap<Chapter, ChapterDto>()
+            .IncludeBase<IHasCoverImageFile, IHasCoverImageDto>()
             .MapChapterBase(userId);
 
         CreateMap<Chapter, StandaloneChapterDto>()
@@ -25,6 +28,13 @@ public class AutoMapperChapterProfile : Profile
             .ForMember(dest => dest.VolumeTitle, opt => opt.MapFrom(src => src.Volume.Name))
             .ForMember(dest => dest.LibraryId, opt => opt.MapFrom(src => src.Volume.Series.LibraryId))
             .ForMember(dest => dest.LibraryType, opt => opt.MapFrom(src => src.Volume.Series.Library.Type));
+
+        CreateMap<Chapter, ReadingOrderChapter>()
+            .ForCtorParam(nameof(ReadingOrderChapter.PagesRead), opt => opt.MapFrom(src =>
+                src.UserProgress
+                    .Where(p => p.AppUserId == userId)
+                    .Select(p => (int?) p.PagesRead)
+                    .FirstOrDefault() ?? 0));
     }
 }
 

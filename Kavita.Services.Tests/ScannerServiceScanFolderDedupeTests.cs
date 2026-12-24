@@ -1,3 +1,4 @@
+using System.IO.Abstractions.TestingHelpers;
 using Hangfire;
 using Hangfire.InMemory;
 using Kavita.API.Database;
@@ -14,6 +15,7 @@ using Kavita.Models.DTOs.SignalR;
 using Kavita.Models.Entities;
 using Kavita.Models.Entities.Enums;
 using Kavita.Models.Scanner;
+using Kavita.Services.Builders;
 using Kavita.Services.Extensions;
 using Kavita.Services.Scanner;
 using Kavita.Services.Tests.Helpers;
@@ -26,11 +28,13 @@ namespace Kavita.Services.Tests;
 [Collection(HangfireStorageCollection.Name)]
 public class ScannerServiceScanFolderDedupeTests : AbstractDbTest
 {
-    private const string AccelWorldFolder = "M:/Accel World";
-    private const string AccelWorldFile = "M:/Accel World/Accel World v02.cbz";
+    private static readonly string AccelWorldFolder = Root + "Accel World";
+    private static readonly string AccelWorldFile = AccelWorldFolder + "/Accel World v02.cbz";
 
     private readonly ITestOutputHelper _testOutputHelper;
+    private int _libraryId;
     private readonly IEventHub _eventHub = Substitute.For<IEventHub>();
+    private readonly MockFileSystem _fileSystem = CreateFileSystem();
 
     public ScannerServiceScanFolderDedupeTests(ITestOutputHelper testOutputHelper) : base(testOutputHelper)
     {
@@ -81,7 +85,7 @@ public class ScannerServiceScanFolderDedupeTests : AbstractDbTest
         HangfireJobs.MarkProcessing(runningId);
 
         await scanner.ScanFolder(AccelWorldChange(AccelWorldFile));
-        await scanner.ScanFolder(AccelWorldChange("M:/Accel World/Accel World v03.cbz"));
+        await scanner.ScanFolder(AccelWorldChange(AccelWorldFolder + "/Accel World v03.cbz"));
 
         Assert.Single(SeriesScanRequests(seriesId));
     }
@@ -91,11 +95,54 @@ public class ScannerServiceScanFolderDedupeTests : AbstractDbTest
     {
         var (scanner, library, _) = await CreateServices();
 
-        await scanner.ScanFolder(new ScanFolderRequest("M:/YenPress", "M:/YenPress/Frieren/Frieren v02.cbz", false));
-        await scanner.ScanFolder(new ScanFolderRequest("M:/YenPress", "M:/YenPress/Spy x Family/Spy x Family v02.cbz", false));
+        await scanner.ScanFolder(Change(Root + "YenPress", Root + "YenPress/Frieren/Frieren v02.cbz"));
+        await scanner.ScanFolder(Change(Root + "YenPress", Root + "YenPress/Spy x Family/Spy x Family v02.cbz"));
 
         Assert.Single(SeriesScanRequests(SeriesId(library, "Frieren")));
         Assert.Single(SeriesScanRequests(SeriesId(library, "Spy x Family")));
+    }
+
+    [Theory]
+    [InlineData("New Series", true, false)]
+    [InlineData("New Series", false, true)]
+    [InlineData("YenPress", true, false)]
+    [InlineData("YenPress", false, true)]
+    public async Task ScanFolder_FromApi_NoSeriesMatch_HonorsAbort(string folder, bool abort, bool expectLibraryScan)
+    {
+        var (scanner, library, taskScheduler) = await CreateServices();
+
+        await ScanFolderFromApi(scanner, taskScheduler, Root + folder, abort);
+
+        var jobs = ScanJobQueue.Read().Jobs;
+        Assert.DoesNotContain(jobs, j => j.Target.SeriesId != null);
+        Assert.Equal(expectLibraryScan, jobs.Any(j => j.Target == ScanTarget.Library(library.Id)));
+    }
+
+    [Theory]
+    [InlineData("Solo", "Solo")]
+    [InlineData("Dr. Stone", "Dr. Stone")]
+    [InlineData("YenPress/Frieren", "Frieren")]
+    [InlineData("YenPress/Frieren/Frieren v01.cbz", "Frieren")]
+    public async Task ScanFolder_FromApi_AbortSet_ScansTheSeries(string path, string series)
+    {
+        var (scanner, library, taskScheduler) = await CreateServices();
+
+        await ScanFolderFromApi(scanner, taskScheduler, Root + path, true);
+
+        var request = Assert.Single(ScanJobQueue.Read().Jobs, j => j.Target.SeriesId != null);
+        Assert.Equal(SeriesId(library, series), request.Target.SeriesId);
+    }
+
+    [Fact]
+    public async Task ScanFolder_SeriesFilesDeleted_RequestsLibraryScan()
+    {
+        var (scanner, library, _) = await CreateServices();
+        _fileSystem.Directory.Delete(AccelWorldFolder, true);
+
+        await scanner.ScanFolder(AccelWorldChange(AccelWorldFolder));
+
+        var request = Assert.Single(ScanJobQueue.Read().Jobs);
+        Assert.Equal(ScanTarget.Library(library.Id), request.Target);
     }
 
     [Fact]
@@ -104,7 +151,7 @@ public class ScannerServiceScanFolderDedupeTests : AbstractDbTest
         var (scanner, library, _) = await CreateServices();
 
         await scanner.ScanFolder(AccelWorldChange(AccelWorldFile));
-        await scanner.ScanFolder(AccelWorldChange("M:/Accel World/Accel World v03.cbz"));
+        await scanner.ScanFolder(AccelWorldChange(AccelWorldFolder + "/Accel World v03.cbz"));
 
         Assert.Single(SeriesScanRequests(SeriesId(library, "Accel World")));
     }
@@ -126,9 +173,9 @@ public class ScannerServiceScanFolderDedupeTests : AbstractDbTest
     {
         var (_, _, taskScheduler) = await CreateServices();
 
-        await taskScheduler.EnqueueScanFolderAsync(AccelWorldChange(AccelWorldFile), TimeSpan.FromSeconds(30));
-        await taskScheduler.EnqueueScanFolderAsync(AccelWorldChange(AccelWorldFile), TimeSpan.FromSeconds(30));
-        await taskScheduler.EnqueueScanFolderAsync(AccelWorldChange("M:/Accel World/Accel World v03.cbz"), TimeSpan.FromSeconds(30));
+        await taskScheduler.EnqueueScanFolderAsync(AccelWorldChange(AccelWorldFile));
+        await taskScheduler.EnqueueScanFolderAsync(AccelWorldChange(AccelWorldFile));
+        await taskScheduler.EnqueueScanFolderAsync(AccelWorldChange(AccelWorldFolder + "/Accel World v03.cbz"));
 
         Assert.Equal(2, ScanJobQueue.Read().FolderJobs.Count);
     }
@@ -138,20 +185,65 @@ public class ScannerServiceScanFolderDedupeTests : AbstractDbTest
     {
         var (_, _, taskScheduler) = await CreateServices();
 
-        await taskScheduler.EnqueueScanFolderAsync(AccelWorldChange(AccelWorldFile), TimeSpan.FromSeconds(30));
-        await taskScheduler.EnqueueScanFolderAsync(AccelWorldChange("M:/Accel World/Accel World v03.cbz"), TimeSpan.FromSeconds(30));
+        await taskScheduler.EnqueueScanFolderAsync(AccelWorldChange(AccelWorldFile));
+        await taskScheduler.EnqueueScanFolderAsync(AccelWorldChange(AccelWorldFolder + "/Accel World v03.cbz"));
         Assert.Equal(1, ScanRescheduledCount());
 
-        await taskScheduler.EnqueueScanFolderAsync(new ScanFolderRequest("M:/YenPress", "M:/YenPress/Frieren/Frieren v02.cbz", false),
-            TimeSpan.FromSeconds(30));
+        await taskScheduler.EnqueueScanFolderAsync(Change(Root + "YenPress", Root + "YenPress/Frieren/Frieren v02.cbz"));
         Assert.Equal(2, ScanRescheduledCount());
+    }
+
+    [Fact]
+    public async Task EnqueueScanFolderFromWatcher_TwoFilesInOneFolder_OneJobForTheFolder()
+    {
+        var (_, _, taskScheduler) = await CreateServices();
+        var before = DateTime.UtcNow;
+
+        await taskScheduler.EnqueueScanFolderFromWatcherAsync(AccelWorldFile, false);
+        await taskScheduler.EnqueueScanFolderFromWatcherAsync(AccelWorldFolder + "/Accel World v03.cbz", false);
+
+        var job = Assert.Single(ScanJobQueue.Read().FolderJobs);
+        Assert.Equal(AccelWorldFolder, job.Request.ChangedPath);
+        Assert.NotNull(job.FirstChangeUtc);
+        Assert.InRange(job.RunAtUtc!.Value, before.AddSeconds(29), DateTime.UtcNow.AddSeconds(31));
+    }
+
+    [Fact]
+    public async Task EnqueueScanFolder_SecondWatcherChange_PushesTheJobBack()
+    {
+        var (_, _, taskScheduler) = await CreateServices();
+        await taskScheduler.EnqueueScanFolderAsync(AccelWorldChange(AccelWorldFolder));
+        var first = Assert.Single(ScanJobQueue.Read().FolderJobs);
+        await Task.Delay(50);
+
+        await taskScheduler.EnqueueScanFolderAsync(AccelWorldChange(AccelWorldFolder));
+
+        var pushed = Assert.Single(ScanJobQueue.Read().FolderJobs);
+        Assert.Equal(first.JobId, pushed.JobId);
+        Assert.True(pushed.RunAtUtc > first.RunAtUtc);
+        Assert.Equal(first.FirstChangeUtc, pushed.FirstChangeUtc);
+        Assert.Equal(2, ScanRescheduledCount());
+    }
+
+    [Theory]
+    [InlineData(0, 30)]
+    [InlineData(590, 10)]
+    [InlineData(600, 0)]
+    [InlineData(700, -100)]
+    public void WatcherPushBack_StopsAtTheCap(int firstChangeSecondsAgo, int expectedSeconds)
+    {
+        var now = DateTime.UtcNow;
+
+        var delay = TaskScheduler.WatcherPushBack(now.AddSeconds(-firstChangeSecondsAgo), now);
+
+        Assert.Equal(TimeSpan.FromSeconds(expectedSeconds), delay);
     }
 
     [Fact]
     public async Task ScanFolder_AnotherJobWaitsForTheFolder_SendsNothing()
     {
         var (scanner, _, _) = await CreateServices();
-        var waiting = AccelWorldChange("M:/Accel World/Accel World v03.cbz");
+        var waiting = AccelWorldChange(AccelWorldFolder + "/Accel World v03.cbz");
         BackgroundJob.Schedule<ScannerService>(s => s.ScanFolder(waiting), TimeSpan.FromSeconds(30));
 
         await scanner.ScanFolder(AccelWorldChange(AccelWorldFile));
@@ -163,7 +255,7 @@ public class ScannerServiceScanFolderDedupeTests : AbstractDbTest
     public async Task ScanFolder_LastJobForTheFolder_SendsScanRescheduled()
     {
         var (scanner, _, _) = await CreateServices();
-        var otherFolder = new ScanFolderRequest("M:/YenPress", "M:/YenPress/Frieren/Frieren v02.cbz", false);
+        var otherFolder = Change(Root + "YenPress", Root + "YenPress/Frieren/Frieren v02.cbz");
         BackgroundJob.Schedule<ScannerService>(s => s.ScanFolder(otherFolder), TimeSpan.FromSeconds(30));
 
         await scanner.ScanFolder(AccelWorldChange(AccelWorldFile));
@@ -211,28 +303,37 @@ public class ScannerServiceScanFolderDedupeTests : AbstractDbTest
     {
         var (unitOfWork, _, _) = await CreateDatabase();
         var library = new LibraryBuilder("Scan Folder", LibraryType.Manga)
-            .WithFolderPath(new FolderPathBuilder("M:/").Build())
-            .WithSeries(SeriesInFolder("Accel World", "M:/Accel World", "M:/Accel World"))
-            .WithSeries(SeriesInFolder("Frieren", "M:/YenPress", "M:/YenPress/Frieren"))
-            .WithSeries(SeriesInFolder("Spy x Family", "M:/YenPress", "M:/YenPress/Spy x Family"))
+            .WithFolderPath(new FolderPathBuilder(Root).Build())
+            .WithSeries(SeriesInFolder("Accel World", Root + "Accel World", Root + "Accel World"))
+            .WithSeries(SeriesInFolder("Frieren", Root + "YenPress", Root + "YenPress/Frieren"))
+            .WithSeries(SeriesInFolder("Spy x Family", Root + "YenPress", Root + "YenPress/Spy x Family"))
+            .WithSeries(SeriesInFolder("Solo", Root + "Solo", Root + "Solo/Vol 1"))
+            .WithSeries(SeriesInFolder("Dr. Stone", Root + "Dr. Stone", Root + "Dr. Stone"))
             .Build();
         unitOfWork.LibraryRepository.Add(library);
         await unitOfWork.CommitAsync();
 
-        var scanner = new ScannerHelper(unitOfWork, _testOutputHelper).CreateServices(eventHub: _eventHub);
+        var scanner = new ScannerHelper(unitOfWork, _testOutputHelper).CreateServices(fs: _fileSystem, eventHub: _eventHub);
         var taskScheduler = new TaskScheduler(Substitute.For<ICacheService>(), Substitute.For<ILogger<TaskScheduler>>(),
-            scanner, unitOfWork, Substitute.For<IMetadataService>(),
-            Substitute.For<IBackupService>(), Substitute.For<ICleanupService>(), Substitute.For<IStatsService>(),
+            scanner, unitOfWork, Substitute.For<IMetadataService>(), Substitute.For<ICleanupService>(), Substitute.For<IStatsService>(),
             Substitute.For<IVersionUpdaterService>(), Substitute.For<IWordCountAnalyzerService>(),
-            Substitute.For<IMediaConversionService>(), Substitute.For<IScrobblingService>(),
-            Substitute.For<ILicenseService>(), Substitute.For<IExternalMetadataService>(),
+            Substitute.For<IScrobblingService>(), Substitute.For<ILicenseService>(), Substitute.For<IExternalMetadataService>(),
             Substitute.For<ISmartCollectionSyncService>(), Substitute.For<IWantToReadSyncService>(), _eventHub,
             Substitute.For<IEmailService>(), Substitute.For<IAuthKeyService>());
 
+        _libraryId = library.Id;
         return (scanner, library, taskScheduler);
     }
 
-    private static ScanFolderRequest AccelWorldChange(string changedPath) => new(AccelWorldFolder, changedPath, false);
+    private ScanFolderRequest AccelWorldChange(string changedPath) => Change(AccelWorldFolder, changedPath);
+
+    private ScanFolderRequest Change(string folder, string changedPath) => new(_libraryId, folder, changedPath, true, false);
+
+    private static async Task ScanFolderFromApi(ScannerService scanner, TaskScheduler taskScheduler, string path, bool abort)
+    {
+        await taskScheduler.EnqueueScanFolderFromApiAsync(path, abort);
+        await scanner.ScanFolder(Assert.Single(ScanJobQueue.Read().FolderJobs).Request);
+    }
 
     private int ScanRescheduledCount()
     {
@@ -253,9 +354,19 @@ public class ScannerServiceScanFolderDedupeTests : AbstractDbTest
             .ToList();
     }
 
-    private static Series SeriesInFolder(string name, string folderPath, string lowestFolderPath)
+    private Series SeriesInFolder(string name, string folderPath, string lowestFolderPath)
     {
-        var series = new SeriesBuilder(name).WithFormat(MangaFormat.Archive).Build();
+        var filePath = $"{lowestFolderPath}/{name} v01.cbz";
+        _fileSystem.AddFile(filePath, new MockFileData(string.Empty));
+
+        var series = new SeriesBuilder(name)
+            .WithFormat(MangaFormat.Archive)
+            .WithVolume(new VolumeBuilder("1")
+                .WithChapter(new ChapterBuilder("1")
+                    .WithFile(new MangaFileBuilder(filePath, MangaFormat.Archive).Build())
+                    .Build())
+                .Build())
+            .Build();
         series.FolderPath = folderPath;
         series.LowestFolderPath = lowestFolderPath;
         return series;

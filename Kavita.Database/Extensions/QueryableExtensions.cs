@@ -38,15 +38,19 @@ public static class QueryableExtensions
         var normalizedSeries = seriesName.ToNormalized();
         var normalizedLocalized = localizedName.ToNormalized();
 
+        // Don't match on empty normalised things (pre v0.9.2 code - https://github.com/Kareadita/Kavita/issues/5127)
+        var hasSeries = !string.IsNullOrEmpty(normalizedSeries);
+        var hasLocalized = !string.IsNullOrEmpty(normalizedLocalized);
+
         return query.Where(s =>
-            s.NormalizedName == normalizedSeries
-            || s.NormalizedName == normalizedLocalized
+            (hasSeries && s.NormalizedName == normalizedSeries)
+            || (hasLocalized && s.NormalizedName == normalizedLocalized)
 
-            || s.NormalizedLocalizedName == normalizedSeries
-            || (!string.IsNullOrEmpty(normalizedLocalized) && s.NormalizedLocalizedName == normalizedLocalized)
+            || (hasSeries && s.NormalizedLocalizedName == normalizedSeries)
+            || (hasLocalized && s.NormalizedLocalizedName == normalizedLocalized)
 
-            || s.NormalizedOriginalName == normalizedSeries
-            || (!string.IsNullOrEmpty(normalizedLocalized) && s.NormalizedOriginalName == normalizedLocalized)
+            || (hasSeries && s.NormalizedOriginalName == normalizedSeries)
+            || (hasLocalized && s.NormalizedOriginalName == normalizedLocalized)
         );
     }
 
@@ -148,6 +152,11 @@ public static class QueryableExtensions
         Expression<Func<T, bool>> predicate)
     {
         return condition ? queryable.Where(predicate) : queryable;
+    }
+
+    public static IQueryable<T> SkipIf<T>(this IQueryable<T> queryable, bool condition, int skip)
+    {
+        return condition ? queryable.Skip(skip) : queryable;
     }
 
 
@@ -423,6 +432,24 @@ public static class QueryableExtensions
     }
 
     /// <summary>
+    /// Filters to image rows no chapter, volume, series, library, person, reading list, user, collection or bookmark
+    /// points at
+    /// </summary>
+    public static IQueryable<ImageFile> WhereNotReferenced(this IQueryable<ImageFile> query, DataContext context)
+    {
+        return query
+            .Where(f => !context.Chapter.Any(e => e.CoverImageFileId == f.Id)
+                        && !context.Volume.Any(e => e.CoverImageFileId == f.Id)
+                        && !context.Series.Any(e => e.CoverImageFileId == f.Id)
+                        && !context.Library.Any(e => e.CoverImageFileId == f.Id)
+                        && !context.Person.Any(e => e.CoverImageFileId == f.Id)
+                        && !context.ReadingList.Any(e => e.CoverImageFileId == f.Id)
+                        && !context.Users.Any(e => e.CoverImageFileId == f.Id)
+                        && !context.AppUserCollection.Any(e => e.CoverImageFileId == f.Id)
+                        && !context.AppUserBookmark.Any(e => e.ImageFileId == f.Id));
+    }
+
+    /// <summary>
     /// Filters a sequence to elements where the specified key falls within an inclusive range.
     /// </summary>
     /// <param name="keySelector">Expression to extract the comparable key</param>
@@ -489,6 +516,11 @@ public static class QueryableExtensions
     /// <param name="cancellationToken"></param>
     /// <typeparam name="T"></typeparam>
     /// <returns></returns>
+    /// <remarks>
+    /// Pages by offset, so the rows the query matches must not change while iterating. If the caller updates,
+    /// inserts or deletes rows the query filters on, use <see cref="BatchByKeyAsync{T}"/>: a row leaving the filter
+    /// shifts every later page and the next one skips rows that were never returned
+    /// </remarks>
     public static async IAsyncEnumerable<List<T>> BatchToAsyncEnumerable<T>(
         this IOrderedQueryable<T> query,
         int batchSize,
@@ -518,5 +550,52 @@ public static class QueryableExtensions
 
             skip += batchSize;
         }
+    }
+
+    /// <summary>
+    /// Yields <paramref name="query"/> in batches of <paramref name="batchSize"/> ordered by <paramref name="keySelector"/>,
+    /// each batch starting after the last key of the batch before
+    /// </summary>
+    /// <remarks>
+    /// Safe when the caller changes rows between batches so they leave or join the query's filter. The key must be unique
+    /// </remarks>
+    public static async IAsyncEnumerable<List<T>> BatchByKeyAsync<T>(
+        this IQueryable<T> query,
+        Expression<Func<T, int>> keySelector,
+        int batchSize,
+        [EnumeratorCancellation] CancellationToken cancellationToken = default)
+    {
+        if (batchSize <= 0)
+            throw new ArgumentOutOfRangeException(nameof(batchSize), "Batch size must be greater than zero.");
+
+        // EF reads a field on a captured object as a query parameter on every run, so one query serves every batch
+        var lastKey = new LastKey();
+        var afterLastKey = Expression.Lambda<Func<T, bool>>(
+            Expression.GreaterThan(keySelector.Body, Expression.Field(Expression.Constant(lastKey), nameof(LastKey.Value))),
+            keySelector.Parameters);
+        var page = query.Where(afterLastKey).OrderBy(keySelector).Take(batchSize);
+        var getKey = keySelector.Compile();
+
+        while (true)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+
+            var batch = await page.ToListAsync(cancellationToken);
+
+            if (batch.Count == 0)
+                yield break;
+
+            yield return batch;
+
+            if (batch.Count < batchSize)
+                yield break;
+
+            lastKey.Value = getKey(batch[^1]);
+        }
+    }
+
+    private sealed class LastKey
+    {
+        public int Value = int.MinValue;
     }
 }

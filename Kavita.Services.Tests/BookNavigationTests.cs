@@ -21,7 +21,6 @@ public sealed class BookNavigationTests : IDisposable
         Directory.CreateDirectory(_directory);
         var directories = new DirectoryService(Substitute.For<ILogger<DirectoryService>>(), new FileSystem());
         _service = new BookService(Substitute.For<ILogger<BookService>>(), directories,
-            new ImageService(Substitute.For<ILogger<ImageService>>(), directories),
             Substitute.For<IMediaErrorService>(), Substitute.For<IUnitOfWork>());
     }
 

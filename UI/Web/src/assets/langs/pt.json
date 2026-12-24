@@ -8,9 +8,6 @@
         "oidc": "OpenID Connect"
     },
     "dashboard": {
-        "no-libraries": "Não existem bibliotecas configuradas. Crie algumas em",
-        "server-settings-link": "Configurações do servidor",
-        "not-granted": "Você não recebeu acesso a nenhuma biblioteca.",
         "on-deck-title": "Leituras em Curso",
         "recently-updated-title": "Séries Atualizadas Recentemente",
         "recently-added-title": "Séries Adicionadas Recentemente",
@@ -291,7 +288,6 @@
         "type-header": "Tipo",
         "name-header": "Nome",
         "cancel": "{{common.cancel}}",
-        "share": "Partilhar",
         "help": "{{common.help}}"
     },
     "library-access-modal": {
@@ -666,17 +662,8 @@
         "last-scanned-label": "Último Scan:",
         "type-label": "Tipo",
         "type-tooltip": "O tipo de biblioteca indica como os nomes dos ficheiros são processados e se o UI mostra Capítulos (Manga) vs Edições (BDs). Verifique o wiki para mais detalhes relativamente às diferenças entre os dois tipos de bibliotecas.",
-        "kavitaplus-eligible-label": "Kavita+ Elegível",
-        "kavitaplus-eligible-tooltip": "Kavita+ suporta recursos de metadados e/ou Scrobbling",
         "folder-description": "Adicione pastas à sua biblioteca",
         "browse": "Procure as Pastas Que Pretende Adicionar",
-        "help-us-part-1": "Ajude-nos e siga ",
-        "help-us-part-2": "o nosso guia",
-        "help-us-part-3": "para nomear e organizar os seus ficheiros.",
-        "naming-conventions-part-1": "O Kavita tem ",
-        "naming-conventions-part-2": "requisitos de pastas.",
-        "naming-conventions-part-3": "Verifique este link para garantir que você está seguindo, outros arquivos podem não aparecer na varredura.",
-        "cover-description": "As imagens para ícones customizados da biblioteca são opcionais",
         "cover-description-extra": "A imagem da biblioteca não deve ser grande. Tente usar um ficheiro pequeno, p.e., de tamaho 32x32. O Kavita não valida o tamanho.",
         "manage-collection-label": "Gerir Coleções",
         "manage-collection-tooltip": "O Kavita deve criar Coleções a partir da tag SeriesGroup que se encontra nos ficheiros ComicInfo.xml/opf",
@@ -684,8 +671,6 @@
         "manage-reading-list-tooltip": "O Kavita deve criar Listas de Leitura a partir das tags StoryArc/StoryArcNumber e AlternativeSeries/AlternativeCount encontradas nos ficheiros ComicInfo.xml/opf",
         "allow-scrobbling-label": "Permitir Scrobbling",
         "allow-scrobbling-tooltip": "Se o Kavita deve fazer scrobble de eventos de leitura, estado de leituras futuras, classificações, e críticas para os fornecedores configurados. Isto apenas ocorrerá se o servidor tiver uma Subscrição Kavita+ ativa.",
-        "folder-watching-label": "Monitorizar Pastas",
-        "folder-watching-tooltip": "Sobrepor a configuração de monitorização de pastas para esta biblioteca. Se desligada, a monitorização de pastas não correrá nas pastas desta biblioteca. Se houver pastas partilhadas entre bibliotecas, a monitorização poderá correr na mesma. Existirá sempre um tempo de espera de 10 minutos antes de iniciar a análise.",
         "include-in-dashboard-label": "Incluir no Painel Principal",
         "include-in-dashboard-tooltip": "Se as séries da biblioteca devem ser incluídas no Painel Principal. Isto afeta todas as listas, como Leituras em Curso, Atualizadas Recentemente, Adicionadas Recentemente, ou outras.",
         "include-in-search-label": "Incluir na Pesquisa",
@@ -707,7 +692,6 @@
         "enable-metadata-tooltip": "Permitir que o Kavita use metadados que substituem a análise dos nomes dos ficheiros.",
         "remove-prefix-for-sortname-label": "Remover prefixos comuns para Organizar pelo Nome",
         "remove-prefix-for-sortname-tooltip": "O Kavita removerá prefixos comuns como 'The', 'A', 'An' dos títulos para organizar pelo nome. Não substitui os metadados definidos.",
-        "files-at-root-warning": "Uma ou mais pastas contém ficheiros na raiz. Kavita não suporta isto.",
         "inherit-web-links-label": "Herdar as ligações web do primeiro capítulo",
         "inherit-web-links-tooltip": "Se as séries devem herdar as ligações web a partir do primeiro capítulo",
         "default-language-label": "Idioma por defeito",
@@ -912,13 +896,7 @@
         "open-external": "Abrir Externo"
     },
     "manage-media-issues": {
-        "description-part-1": "Esta tabela contém problemas encontrados durante o processo de análise ou leitura dos seus ficheiros. Pode limpá-la a qualquer momento e usar a funcionalidade Analisar Biblioteca para fazer uma nova análise. Uma lista dos erros mais comuns, e o seu significado, pode ser encontrado na ",
-        "description-part-2": "wiki.",
         "filter-label": "{{common.filter}}",
-        "clear-alerts": "Limpar Alertas",
-        "file-header": "Ficheiro",
-        "comment-header": "Comentário",
-        "created-header": "Criado",
         "no-data": "{{common.no-data}}"
     },
     "manage-email-settings": {
@@ -990,7 +968,6 @@
         "encode-as-description-part-1": "Os formatos WebP/AVIF podem reduzir drasticamente os requisitos de espaço para os ficheiros. Estes formatos não são suportados por todos os browsers. Para saber se estas definições são apropriadas para a sua configuração, visite ",
         "encode-as-description-part-2": "Posso usar WebP?",
         "encode-as-description-part-3": "Posso usar AViF?",
-        "encode-as-warning": "Não é possível converter de volta para PNG depois da conversão para WebP/AVIF. Seria necessário refrescar as capas nas suas bibliotecas para regenerar as capas. Os marcadores e favicons não podem ser convertidos.",
         "media-warning": "Tem de despoletar a tarefa de conversão de ficheiros na Aba Tarefas depois de gravar.",
         "encode-as-label": "Guardar Media Como",
         "encode-as-tooltip": "Todos os ficheiros geridos pelo Kavita (capas, marcadores, favicons) serão codificados para este tipo.",
@@ -1116,9 +1093,6 @@
         "bust-cache-task": "Eliminar Cache",
         "bust-cache-task-desc": "Limpa a cache do Kavita+ - deve ser usado apenas para tentar detetar correspondências erradas.",
         "bust-cache-task-success": "Cache de Kavita+ eliminada",
-        "bust-locale-task": "Limpar Cache de Traduções",
-        "bust-locale-task-desc": "Limpa a cache de traduções. Isto pode resolver problemas de textos que não estão correctos a seguir a uma atualização. É necessário refrescar o browser.",
-        "bust-locale-task-success": "Cache de Traduções limpa",
         "clear-reading-cache-task": "Limpar Cache de Leitura",
         "clear-reading-cache-task-desc": "Limpa a cache de ficheiros para leitura. É útil quando atualiza um ficheiro que tenha sido lido nas últimas 24 horas.",
         "clear-reading-cache-task-success": "A cache foi limpa",
@@ -1316,19 +1290,7 @@
     },
     "events-widget": {
         "title-alt": "Atividade",
-        "dismiss-all": "Descartar Todos",
-        "update-available": "Atualização disponível",
-        "downloading-item": "A descarregar {{item}}",
-        "more-info": "Clique para ver mais informação",
-        "close": "{{common.close}}",
-        "users-online-count": "{{num}} Utilizadores ligados",
-        "active-events-title": "Eventos Ativos:",
-        "no-data": "Nada para ver aqui",
-        "left-to-process": "Por Processar: {{leftToProcess}} / {{totalToProcess}}",
-        "download-in-queue": "{{num}} downloads em espera",
-        "reading-now": "{{num}} a ler agora",
-        "downloads-active": "{{count}} descarga(s) em andamento",
-        "not-connected": "Sem ligação, tente atualizar"
+        "reading-now": "{{num}} a ler agora"
     },
     "shortcuts-modal": {
         "title": "Atalhos de Teclado",
@@ -1481,9 +1443,7 @@
     },
     "infinite-scroller": {
         "continuous-reading-prev-chapter-alt": "Faça scroll para cima para ir para o capítulo anterior",
-        "continuous-reading-prev-chapter": "Capítulo Anterior",
-        "continuous-reading-next-chapter-alt": "Faça scroll para cima para ir para o capítulo seguinte",
-        "continuous-reading-next-chapter": "Capítulo Seguinte"
+        "continuous-reading-prev-chapter": "Capítulo Anterior"
     },
     "manga-reader": {
         "back": "Voltar",
@@ -1888,15 +1848,12 @@
         "description": "Pode personalizar diferentes aspetos do Kavita ao reordenar, mudar a visibilidade, e fixar filtros inteligentes/origens externas à sua página inicial ou navegação lateral."
     },
     "customize-dashboard-streams": {
-        "no-data": "Todos os Filtros inteligentes foram adicionados ao Painel Principal ou nenhum foi ainda criado.",
         "add": "{{common.add}}",
         "filter": "{{common.filter}}",
         "clear": "{{common.clear}}",
         "smart-filter-title": "{{tabs.smart-filters-tab}}"
     },
     "customize-sidenav-streams": {
-        "no-data": "Todos os Filtros inteligentes foram adicionados à Navegação Lateral ou nenhum foi ainda criado.",
-        "no-data-external-source": "Todas as Fontes Externas foram adicionadas à Navegação Lateral ou nenhuma foi ainda criada.",
         "add": "{{common.add}}",
         "filter": "{{common.filter}}",
         "clear": "{{common.clear}}",
@@ -1929,18 +1886,6 @@
         "filter-name-unique": "Os nomes dos Filtros Inteligentes têm de ser únicos",
         "entity-type-label": "Tipo de Entidade",
         "no-content": "Este filtro inteligente não tem resultados no painel"
-    },
-    "edit-external-source-item": {
-        "not-unique": "Existe uma fonte externa com este host. Garanta que não tem duplicados",
-        "title": "Nova Fonte Externa",
-        "host-label": "Host",
-        "name-label": "Nome",
-        "api-key-label": "Chave API",
-        "save": "{{common.save}}",
-        "edit": "{{common.edit}}",
-        "cancel": "{{common.cancel}}",
-        "delete": "{{common.delete}}",
-        "api-key-tooltip": "Não é obrigatório fazer login automático quando o host usa OIDC"
     },
     "stream-pipe": {
         "on-deck": "{{dashboard.on-deck-title}}",
@@ -2064,7 +2009,6 @@
         "load-next-chapter": "Próximo {{entity}} carregado",
         "load-prev-chapter": "Anterior {{entity}} carregado",
         "account-registration-complete": "Registo concluído",
-        "account-migration-complete": "Migração de conta concluída",
         "password-reset": "Repor palavra passe",
         "password-updated": "A palavra passe foi atualizada",
         "forced-scan-queued": "Uma análise forçada foi iniciada para {{name}}",
@@ -3118,18 +3062,6 @@
         "client-devices-mobile-vs-pc-header": "Dispositivos Móveis vs PC este Mês",
         "no-data": "{{common.no-data}}"
     },
-    "client-device-card": {
-        "auth-type-label": "Tipo de Autenticação",
-        "browser-label": "Navegador",
-        "platform-label": "{{manage-devices.platform-label}}",
-        "screen-label": "Ecrã",
-        "version-label": "Versão da App",
-        "first-seen-label": "Visto pela Primeira Vez",
-        "last-seen-label": "Visto pela Última Vez",
-        "active": "Ativo",
-        "save": "{{common.save}}",
-        "local": "Local"
-    },
     "most-active-users": {
         "title": "Leitores Mais Ativos",
         "no-data": "Sem leituras para este período de tempo"
@@ -3232,8 +3164,7 @@
     },
     "profile-review-list": {
         "filter-label": "Filtrar por Séries",
-        "clear-rating-alt": "Limpar Filtro de Classificação",
-        "no-data": "Não há Criticas ou as Críticas não estão a ser partilhadas"
+        "clear-rating-alt": "Limpar Filtro de Classificação"
     },
     "profile-stat-bar": {
         "books-read-label": "Livros Lidos",

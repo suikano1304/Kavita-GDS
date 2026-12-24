@@ -21,6 +21,7 @@ using Kavita.Models.Entities.Enums;
 using Kavita.Models.Entities.Enums.ReadingList;
 using Kavita.Models.Entities.ReadingLists;
 using Kavita.Models.Extensions;
+using Kavita.Models.DTOs.Theme;
 using Microsoft.EntityFrameworkCore;
 
 namespace Kavita.Database.Repositories;
@@ -32,32 +33,45 @@ public class ReadingListRepository(DataContext context, IMapper mapper) : IReadi
         context.Entry(list).State = EntityState.Modified;
     }
 
+    public Task<List<ReadingList>> GetReadingListsForUserAsync(int userId, bool includePromoted,
+        ReadingListIncludes includes = ReadingListIncludes.None, CancellationToken ct = default)
+    {
+        return context.ReadingList
+            .Where(l => l.AppUserId == userId || (includePromoted && l.Promoted))
+            .Includes(includes)
+            .ToListAsync(ct);
+    }
+
     public void Add(ReadingList list)
     {
         context.Add(list);
     }
 
-    public async Task<IList<string>> GetAllCoverImagesAsync(CancellationToken ct = default)
+    public async Task<IList<ImageFile>> GetItemCoverFilesAsync(int readingListId, CancellationToken ct = default)
     {
-        return (await context.ReadingList
-            .Select(t => t.CoverImage)
-            .Where(t => !string.IsNullOrEmpty(t))
-            .ToListAsync(ct))!;
+        return await context.ReadingListItem
+            .AsNoTracking()
+            .Where(ri => ri.ReadingListId == readingListId && ri.Chapter.CoverImageFile != null)
+            .Select(ri => ri.Chapter.CoverImageFile!)
+            .ToListAsync(ct);
     }
 
-    public async Task<IList<string>> GetRandomCoverImagesAsync(int readingListId, CancellationToken ct = default)
+    public async Task<IList<int>> GetCompositeCoverIdsAsync(bool onlyMissing, CancellationToken ct = default)
     {
-        var random = new Random();
-        var data = await context.ReadingList
-                .Where(r => r.Id == readingListId)
-                .SelectMany(r => r.Items.Select(ri => ri.Chapter.CoverImage))
-                .Where(t => !string.IsNullOrEmpty(t))
-                .ToListAsync(ct);
+        return await context.ReadingList
+            .Where(r => !r.CoverImageLocked)
+            .Where(r => (r.CoverImageFileId == null && r.Items.Any(ri => ri.Chapter.CoverImageFileId != null))
+                        || (!onlyMissing && r.CoverImageFile!.Origin == ImageOrigin.Composite))
+            .Select(r => r.Id)
+            .ToListAsync(ct);
+    }
 
-        return data
-            .OrderBy(_ => random.Next())
-            .Take(4)
-            .ToList();
+    public async Task<string?> GetCoverImageAsync(int collectionTagId, CancellationToken ct = default)
+    {
+        return await context.ReadingList
+            .Where(r => r.Id == collectionTagId && r.CoverImageFileId != null)
+            .Select(r => r.CoverImageFile!.FileName)
+            .FirstOrDefaultAsync(cancellationToken: ct);
     }
 
 
@@ -70,24 +84,26 @@ public class ReadingListRepository(DataContext context, IMapper mapper) : IReadi
             .AnyAsync(x => normalized.Equals(x.NormalizedTitle), ct);
     }
 
-    public IEnumerable<PersonDto> GetReadingListPeopleAsync(int readingListId, PersonRole role,
+    public async Task<IList<PersonDto>> GetReadingListPeopleAsync(int readingListId, int userId, PersonRole role,
         CancellationToken ct = default)
     {
-        return context.ReadingListItem
-            .Where(item => item.ReadingListId == readingListId)
+        var items = await GetVisibleItemsAsync(readingListId, userId, ct);
+
+        return await items
             .SelectMany(item => item.Chapter.People)
             .Where(p => p.Role == role)
             .OrderBy(p => p.Person.NormalizedName)
             .Select(p => p.Person)
             .Distinct()
             .ProjectTo<PersonDto>(mapper.ConfigurationProvider)
-            .AsEnumerable();
+            .ToListAsync(ct);
     }
 
-    public async Task<ReadingListCast> GetReadingListAllPeopleAsync(int readingListId, CancellationToken ct = default)
+    public async Task<ReadingListCast> GetReadingListAllPeopleAsync(int readingListId, int userId, CancellationToken ct = default)
     {
-        var allPeople = await context.ReadingListItem
-            .Where(item => item.ReadingListId == readingListId)
+        var items = await GetVisibleItemsAsync(readingListId, userId, ct);
+
+        var allPeople = await items
             .SelectMany(item => item.Chapter.People)
             .OrderBy(p => p.Person.NormalizedName)
             .Select(p => new
@@ -153,26 +169,12 @@ public class ReadingListRepository(DataContext context, IMapper mapper) : IReadi
         return cast;
     }
 
-    public async Task<IList<ReadingList>> GetAllWithCoversInDifferentEncoding(EncodeFormat encodeFormat,
-        CancellationToken ct = default)
-    {
-        var extension = encodeFormat.GetExtension();
-        return await context.ReadingList
-            .Where(c => !string.IsNullOrEmpty(c.CoverImage) && !c.CoverImage.EndsWith(extension))
-            .ToListAsync(ct);
-    }
-
 
     public async Task<int> RemoveReadingListsWithoutSeries(CancellationToken ct = default)
     {
-        var listsToDelete = await context.ReadingList
-            .Include(c => c.Items)
+        return await context.ReadingList
             .Where(c => c.Items.Count == 0)
-            .AsSplitQuery()
-            .ToListAsync(ct);
-        context.RemoveRange(listsToDelete);
-
-        return await context.SaveChangesAsync(ct);
+            .ExecuteDeleteAsync(ct);
     }
 
 
@@ -209,29 +211,30 @@ public class ReadingListRepository(DataContext context, IMapper mapper) : IReadi
     /// <summary>
     /// Returns a Partial ReadingListInfoDto. The HourEstimate needs to be calculated outside the repo
     /// </summary>
-    /// <param name="readingListId"></param>
-    /// <param name="ct"></param>
-    /// <returns></returns>
-    public async Task<ReadingListInfoDto?> GetReadingListInfoAsync(int readingListId, CancellationToken ct = default)
+    public async Task<ReadingListInfoDto?> GetReadingListInfoAsync(int readingListId, int userId, CancellationToken ct = default)
     {
-        // Get the sum of these across all ReadingListItems: long wordCount, int pageCount, bool isEpub (assume false if any ReadingListItem.Series.Format is non-epub)
-        var readingList = await context.ReadingList
-            .Where(rl => rl.Id == readingListId)
-            .Include(rl => rl.Items)
-            .ThenInclude(item => item.Series)
-            .Include(rl => rl.Items)
-            .ThenInclude(item => item.Volume)
-            .Include(rl => rl.Items)
-            .ThenInclude(item => item.Chapter)
-            .Select(rl => new ReadingListInfoDto()
-            {
-                WordCount = rl.Items.Sum(item => item.Chapter.WordCount),
-                Pages = rl.Items.Sum(item => item.Chapter.Pages),
-                IsAllEpub = rl.Items.All(item => item.Series.Format == MangaFormat.Epub),
-            })
-            .FirstOrDefaultAsync(ct);
+        var items = await GetVisibleItemsAsync(readingListId, userId, ct);
 
-        return readingList;
+        return new ReadingListInfoDto
+        {
+            WordCount = await items.SumAsync(item => item.Chapter.WordCount, ct),
+            Pages = await items.SumAsync(item => item.Chapter.Pages, ct),
+            IsAllEpub = await items.AllAsync(item => item.Series.Format == MangaFormat.Epub, ct),
+        };
+    }
+
+    /// <summary>
+    /// The list's items limited to the user's libraries and age rating. Access to the list itself is checked by the caller
+    /// </summary>
+    private async Task<IQueryable<ReadingListItem>> GetVisibleItemsAsync(int readingListId, int userId, CancellationToken ct)
+    {
+        var userLibraries = context.Library.GetUserLibraries(userId);
+        var ageRating = await context.AppUser.GetUserAgeRestriction(userId, ct);
+
+        return context.ReadingListItem
+            .Where(rli => rli.ReadingListId == readingListId)
+            .Where(rli => userLibraries.Contains(rli.Series.LibraryId))
+            .RestrictAgainstAgeRestriction(ageRating);
     }
 
 
@@ -426,19 +429,22 @@ public class ReadingListRepository(DataContext context, IMapper mapper) : IReadi
         return dto;
     }
 
-    public Task<int> GetReadingListItemCountAsync(int readingListId, int userId, CancellationToken ct = default)
+    public async Task<int> GetReadingListItemCountAsync(int readingListId, int userId, CancellationToken ct = default)
     {
-        return context.ReadingListItem.Where(rli => rli.ReadingListId == readingListId).CountAsync(ct);
+        var items = await GetVisibleItemsAsync(readingListId, userId, ct);
+        return await items.CountAsync(ct);
     }
 
     public async Task<long> GetFilesizeAsync(int readingListId, int userId, CancellationToken ct = default)
     {
         var ageRestriction = await context.AppUser.GetUserAgeRestriction(userId, ct: ct);
+        var userLibraries = context.Library.GetUserLibraries(userId);
 
         return await context.ReadingList
             .Where(l => l.Id == readingListId && (l.AppUserId == userId || l.Promoted))
             .RestrictAgainstAgeRestriction(ageRestriction)
             .SelectMany(l => l.Items)
+            .Where(i => userLibraries.Contains(i.Series.LibraryId))
             .SelectMany(i => i.Chapter.Files)
             .SumAsync(f => f.Bytes, ct);
     }
@@ -446,6 +452,7 @@ public class ReadingListRepository(DataContext context, IMapper mapper) : IReadi
     public async Task<Dictionary<int, long>> GetFilesizesAsync(IList<int> readingListIds, int userId, CancellationToken ct = default)
     {
         var ageRestriction = await context.AppUser.GetUserAgeRestriction(userId, ct: ct);
+        var userLibraries = context.Library.GetUserLibraries(userId);
 
         return await readingListIds.BatchToDictionaryAsync(50, batch =>
             context.ReadingList
@@ -455,6 +462,7 @@ public class ReadingListRepository(DataContext context, IMapper mapper) : IReadi
                 {
                     l.Id,
                     Bytes = l.Items
+                        .Where(i => userLibraries.Contains(i.Series.LibraryId))
                         .SelectMany(i => i.Chapter.Files)
                         .Sum(f => f.Bytes)
                 })
@@ -468,14 +476,10 @@ public class ReadingListRepository(DataContext context, IMapper mapper) : IReadi
     public async Task<IList<ReadingListItemDto>> GetReadingListItemDtosByIdAsync(int readingListId, int userId,
         UserParams? userParams = null, CancellationToken ct = default)
     {
-        var userLibraries = context.Library.GetUserLibraries(userId);
-        var ageRating = await context.AppUser.GetUserAgeRestriction(userId, ct);
+        var items = await GetVisibleItemsAsync(readingListId, userId, ct);
 
-        var query = context.ReadingListItem
-            .Where(rli => rli.ReadingListId == readingListId)
-            .Where(rli => userLibraries.Contains(rli.Series.LibraryId))
-            .RestrictAgainstAgeRestriction(ageRating)
-            .OrderBy(rli => rli.Order).ThenBy(rli => rli.Id)
+        var query = items
+            .OrderBy(rli => rli.Order)
             .ProjectToWithProgress<ReadingListItem, ReadingListItemDto>(mapper, userId)
             .AsSplitQuery();
 
@@ -520,6 +524,16 @@ public class ReadingListRepository(DataContext context, IMapper mapper) : IReadi
             .ToListAsync(ct);
     }
 
+    public async Task<IList<int>> GetReadingListChapterIdsAsync(int readingListId, int userId, CancellationToken ct = default)
+    {
+        var items = await GetVisibleItemsAsync(readingListId, userId, ct);
+
+        return await items
+            .OrderBy(rli => rli.Order)
+            .Select(rli => rli.ChapterId)
+            .ToListAsync(ct);
+    }
+
 
     public async Task<Dictionary<int, List<int>>> GetSyncableReadingListsAsync(DateTime lastCheckThreshold, CancellationToken ct = default)
     {
@@ -553,21 +567,46 @@ public class ReadingListRepository(DataContext context, IMapper mapper) : IReadi
     }
 
     /// <summary>
-    /// Attempts to match the SourcePath.EndsWith(sourcePathStem) to do the matching
+    /// Matches a list by its source file name: SourcePath is the stem itself, or a path ending in "/stem".
     /// </summary>
     /// <param name="sourcePathStem"></param>
     /// <param name="userId"></param>
+    /// <param name="provider"></param>
+    /// <param name="includes"></param>
+    /// <param name="ct"></param>
     /// <returns></returns>
-    public async Task<ReadingList?> GetReadingListBySourcePathStemAsync(string sourcePathStem, int userId,
+    public async Task<ReadingList?> GetReadingListBySourcePathStemAsync(string sourcePathStem, int userId, ReadingListProvider provider,
         ReadingListIncludes includes = ReadingListIncludes.Items, CancellationToken ct = default)
     {
         if (string.IsNullOrEmpty(sourcePathStem)) return null;
 
+        var suffix = "/" + sourcePathStem;
         return await context.ReadingList
             .Includes(includes)
-            .FirstOrDefaultAsync(x => x.SourcePath != null &&
-                                      x.SourcePath.EndsWith(sourcePathStem) &&
-                                      x.AppUserId == userId, ct);
+            .FirstOrDefaultAsync(x => x.SourcePath != null
+                                      && x.AppUserId == userId
+                                      && x.Provider == provider
+                                      && (x.SourcePath == sourcePathStem || x.SourcePath.EndsWith(suffix)), ct);
+    }
+
+    public async Task<ReadingList?> GetRemoteReadingListBySourceAsync(string? repoPath, string? downloadUrl, int userId,
+        ReadingListIncludes includes = ReadingListIncludes.Items, CancellationToken ct = default)
+    {
+        var query = context.ReadingList
+            .Includes(includes)
+            .Where(x => x.AppUserId == userId && x.Provider == ReadingListProvider.Url);
+
+        if (!string.IsNullOrEmpty(repoPath))
+        {
+            return await query.FirstOrDefaultAsync(x => x.SourcePath == repoPath, ct);
+        }
+
+        if (!string.IsNullOrEmpty(downloadUrl))
+        {
+            return await query.FirstOrDefaultAsync(x => x.DownloadUrl == downloadUrl, ct);
+        }
+
+        return null;
     }
 
     private IQueryable<ReadingListDto> CreateFilteredReadingListQueryable(int userId, ReadingListFilterDto filter,
@@ -609,5 +648,13 @@ public class ReadingListRepository(DataContext context, IMapper mapper) : IReadi
             ReadingListFilterField.MissingItemCount => query.HasMissingCount(true, statement.Comparison, (int) value),
             _ => throw new ArgumentOutOfRangeException(nameof(statement.Field), $"Unexpected value for field: {statement.Field}")
         };
+    }
+
+    public async Task<ColorScapeDto?> GetColorScapeAsync(int readingListId, CancellationToken ct = default)
+    {
+        return await context.ReadingList
+            .Where(r => r.Id == readingListId && r.CoverImageFile != null)
+            .Select(r => new ColorScapeDto(r.CoverImageFile!.PrimaryColor, r.CoverImageFile.SecondaryColor))
+            .FirstOrDefaultAsync(ct);
     }
 }

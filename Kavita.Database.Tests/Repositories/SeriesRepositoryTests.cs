@@ -8,6 +8,7 @@ using Kavita.Models.Builders;
 using Kavita.Models.Entities;
 using Kavita.Models.Entities.Enums;
 using Kavita.Models.Entities.Metadata;
+using Kavita.Models.Entities.User;
 using Kavita.Models.Parser;
 using Kavita.Services.Builders;
 using Xunit;
@@ -20,7 +21,7 @@ public class SeriesRepositoryTests(ITestOutputHelper testOutputHelper) : Abstrac
     private static async Task SetupSeriesData(IUnitOfWork unitOfWork)
     {
         var library = new LibraryBuilder("GetFullSeriesByAnyName Manga", LibraryType.Manga)
-            .WithFolderPath(new FolderPathBuilder("C:/data/manga/").Build())
+            .WithFolderPath(new FolderPathBuilder(Root + "data/manga/").Build())
             .WithSeries(new SeriesBuilder("The Idaten Deities Know Only Peace")
                 .WithLocalizedName("Heion Sedai no Idaten-tachi")
                 .WithFormat(MangaFormat.Archive)
@@ -124,7 +125,7 @@ public class SeriesRepositoryTests(ITestOutputHelper testOutputHelper) : Abstrac
 
         var series = new SeriesBuilder("Batman").WithFormat(MangaFormat.Archive).Build();
         var library = new LibraryBuilder("Removal Test", LibraryType.Comic)
-            .WithFolderPath(new FolderPathBuilder("C:/data/comics/").Build())
+            .WithFolderPath(new FolderPathBuilder(Root + "data/comics/").Build())
             .WithSeries(series)
             .Build();
         unitOfWork.LibraryRepository.Add(library);
@@ -155,7 +156,7 @@ public class SeriesRepositoryTests(ITestOutputHelper testOutputHelper) : Abstrac
         var batman = new SeriesBuilder("Batman").WithFormat(MangaFormat.Archive).Build();
         var superman = new SeriesBuilder("Superman").WithFormat(MangaFormat.Archive).Build();
         var library = new LibraryBuilder("Removal Test", LibraryType.Comic)
-            .WithFolderPath(new FolderPathBuilder("C:/data/comics/").Build())
+            .WithFolderPath(new FolderPathBuilder(Root + "data/comics/").Build())
             .WithSeries(batman)
             .WithSeries(superman)
             .Build();
@@ -180,7 +181,7 @@ public class SeriesRepositoryTests(ITestOutputHelper testOutputHelper) : Abstrac
             .WithFormat(MangaFormat.Archive)
             .Build();
         var library = new LibraryBuilder("Removal Test", LibraryType.Manga)
-            .WithFolderPath(new FolderPathBuilder("C:/data/manga/").Build())
+            .WithFolderPath(new FolderPathBuilder(Root + "data/manga/").Build())
             .WithSeries(series)
             .Build();
         unitOfWork.LibraryRepository.Add(library);
@@ -204,7 +205,7 @@ public class SeriesRepositoryTests(ITestOutputHelper testOutputHelper) : Abstrac
 
         var series = new SeriesBuilder("Batman").WithFormat(MangaFormat.Archive).Build();
         var library = new LibraryBuilder("Removal Test", LibraryType.Comic)
-            .WithFolderPath(new FolderPathBuilder("C:/data/comics/").Build())
+            .WithFolderPath(new FolderPathBuilder(Root + "data/comics/").Build())
             .WithSeries(series)
             .Build();
         unitOfWork.LibraryRepository.Add(library);
@@ -224,7 +225,7 @@ public class SeriesRepositoryTests(ITestOutputHelper testOutputHelper) : Abstrac
 
         var series = new SeriesBuilder("Spice and Wolf").WithFormat(MangaFormat.Archive).Build();
         var library = new LibraryBuilder("Removal Test", LibraryType.Manga)
-            .WithFolderPath(new FolderPathBuilder("C:/data/manga/").Build())
+            .WithFolderPath(new FolderPathBuilder(Root + "data/manga/").Build())
             .WithSeries(series)
             .Build();
         unitOfWork.LibraryRepository.Add(library);
@@ -268,17 +269,17 @@ public class SeriesRepositoryTests(ITestOutputHelper testOutputHelper) : Abstrac
     public async Task GetFolderPathMapAsync_KeysFolderPathAndLowestFolderPath()
     {
         var (unitOfWork, _, _) = await CreateDatabase();
-        var library = await AddLibrary(unitOfWork, "M:/",
-            SeriesInFolder("Accel World", "M:/Accel World", "M:/Accel World"),
-            SeriesInFolder("Higurashi Arc 1", "M:/Higurashi", "M:/Higurashi/Arc 1"),
-            SeriesInFolder("Higurashi Arc 2", "M:/Higurashi", "M:/Higurashi/Arc 2"),
+        var library = await AddLibrary(unitOfWork, Root,
+            SeriesInFolder("Accel World", Root + "Accel World", Root + "Accel World"),
+            SeriesInFolder("Higurashi Arc 1", Root + "Higurashi", Root + "Higurashi/Arc 1"),
+            SeriesInFolder("Higurashi Arc 2", Root + "Higurashi", Root + "Higurashi/Arc 2"),
             SeriesInFolder("No Folder", null, null));
 
         var map = await unitOfWork.SeriesRepository.GetFolderPathMapAsync(library.Id);
 
-        Assert.Equal(["M:/Accel World", "M:/Higurashi", "M:/Higurashi/Arc 1", "M:/Higurashi/Arc 2"], map.Keys.Order());
-        Assert.Single(map["M:/Accel World"]);
-        Assert.Equal(["Higurashi Arc 1", "Higurashi Arc 2"], map["M:/Higurashi"].Select(s => s.SeriesName).Order());
+        Assert.Equal([Root + "Accel World", Root + "Higurashi", Root + "Higurashi/Arc 1", Root + "Higurashi/Arc 2"], map.Keys.Order());
+        Assert.Single(map[Root + "Accel World"]);
+        Assert.Equal(["Higurashi Arc 1", "Higurashi Arc 2"], map[Root + "Higurashi"].Select(s => s.SeriesName).Order());
     }
 
 
@@ -298,11 +299,11 @@ public class SeriesRepositoryTests(ITestOutputHelper testOutputHelper) : Abstrac
     public async Task GetSeriesThatContainsLowestFolderPathAsync_FileInOwnFolder()
     {
         var (unitOfWork, _, _) = await CreateDatabase();
-        await AddLibrary(unitOfWork, "M:/",
-            SeriesInFolder("Accel World", "M:/Accel World", "M:/Accel World"),
-            SeriesInFolder("Accel World Dural", "M:/Accel World  Dural - Magisa Garden", "M:/Accel World  Dural - Magisa Garden"));
+        var library = await AddLibrary(unitOfWork, Root,
+            SeriesInFolder("Accel World", Root + "Accel World", Root + "Accel World"),
+            SeriesInFolder("Accel World Dural", Root + "Accel World  Dural - Magisa Garden", Root + "Accel World  Dural - Magisa Garden"));
 
-        var series = await unitOfWork.SeriesRepository.GetSeriesThatContainsLowestFolderPathAsync("M:/Accel World/Accel World v01.cbz");
+        var series = await unitOfWork.SeriesRepository.GetSeriesThatContainsLowestFolderPathAsync(library.Id, Root + "Accel World/Accel World v01.cbz");
 
         Assert.Equal(["Accel World"], series.Select(s => s.Name));
     }
@@ -311,12 +312,12 @@ public class SeriesRepositoryTests(ITestOutputHelper testOutputHelper) : Abstrac
     public async Task GetSeriesThatContainsLowestFolderPathAsync_SiblingPrefix()
     {
         var (unitOfWork, _, _) = await CreateDatabase();
-        await AddLibrary(unitOfWork, "M:/",
-            SeriesInFolder("Accel World", "M:/Accel World", "M:/Accel World"),
-            SeriesInFolder("Accel World Dural", "M:/Accel World  Dural - Magisa Garden", "M:/Accel World  Dural - Magisa Garden"));
+        var library = await AddLibrary(unitOfWork, Root,
+            SeriesInFolder("Accel World", Root + "Accel World", Root + "Accel World"),
+            SeriesInFolder("Accel World Dural", Root + "Accel World  Dural - Magisa Garden", Root + "Accel World  Dural - Magisa Garden"));
 
-        var series = await unitOfWork.SeriesRepository.GetSeriesThatContainsLowestFolderPathAsync(
-            "M:/Accel World  Dural - Magisa Garden/Accel World Dural v01.cbz");
+        var series = await unitOfWork.SeriesRepository.GetSeriesThatContainsLowestFolderPathAsync(library.Id,
+            Root + "Accel World  Dural - Magisa Garden/Accel World Dural v01.cbz");
 
         Assert.Equal(["Accel World Dural"], series.Select(s => s.Name));
     }
@@ -325,10 +326,10 @@ public class SeriesRepositoryTests(ITestOutputHelper testOutputHelper) : Abstrac
     public async Task GetSeriesThatContainsLowestFolderPathAsync_SiblingFolderWithNoSeries_MatchesNothing()
     {
         var (unitOfWork, _, _) = await CreateDatabase();
-        await AddLibrary(unitOfWork, "M:/", SeriesInFolder("Spice and Wolf", "M:/Spice and Wolf", "M:/Spice and Wolf"));
+        var library = await AddLibrary(unitOfWork, Root, SeriesInFolder("Spice and Wolf", Root + "Spice and Wolf", Root + "Spice and Wolf"));
 
-        var series = await unitOfWork.SeriesRepository.GetSeriesThatContainsLowestFolderPathAsync(
-            "M:/Spice and Wolf Extras/Spice and Wolf Extras v01.cbz");
+        var series = await unitOfWork.SeriesRepository.GetSeriesThatContainsLowestFolderPathAsync(library.Id,
+            Root + "Spice and Wolf Extras/Spice and Wolf Extras v01.cbz");
 
         Assert.Empty(series);
     }
@@ -337,9 +338,9 @@ public class SeriesRepositoryTests(ITestOutputHelper testOutputHelper) : Abstrac
     public async Task GetSeriesThatContainsLowestFolderPathAsync_UnderscoreIsLiteral()
     {
         var (unitOfWork, _, _) = await CreateDatabase();
-        await AddLibrary(unitOfWork, "M:/", SeriesInFolder("Foo Bar", "M:/Foo_Bar", "M:/Foo_Bar"));
+        var library = await AddLibrary(unitOfWork, Root, SeriesInFolder("Foo Bar", Root + "Foo_Bar", Root + "Foo_Bar"));
 
-        var series = await unitOfWork.SeriesRepository.GetSeriesThatContainsLowestFolderPathAsync("M:/FooXBar/FooXBar v01.cbz");
+        var series = await unitOfWork.SeriesRepository.GetSeriesThatContainsLowestFolderPathAsync(library.Id, Root + "FooXBar/FooXBar v01.cbz");
 
         Assert.Empty(series);
     }
@@ -348,9 +349,9 @@ public class SeriesRepositoryTests(ITestOutputHelper testOutputHelper) : Abstrac
     public async Task GetSeriesThatContainsLowestFolderPathAsync_CaseMatters()
     {
         var (unitOfWork, _, _) = await CreateDatabase();
-        await AddLibrary(unitOfWork, "/manga/", SeriesInFolder("Real", "/manga/Real", "/manga/Real"));
+        var library = await AddLibrary(unitOfWork, "/manga/", SeriesInFolder("Real", "/manga/Real", "/manga/Real"));
 
-        var series = await unitOfWork.SeriesRepository.GetSeriesThatContainsLowestFolderPathAsync("/manga/REAL/REAL v01.cbz");
+        var series = await unitOfWork.SeriesRepository.GetSeriesThatContainsLowestFolderPathAsync(library.Id, "/manga/REAL/REAL v01.cbz");
 
         Assert.Empty(series);
     }
@@ -359,11 +360,11 @@ public class SeriesRepositoryTests(ITestOutputHelper testOutputHelper) : Abstrac
     public async Task GetSeriesThatContainsLowestFolderPathAsync_DeepestMatchWins()
     {
         var (unitOfWork, _, _) = await CreateDatabase();
-        await AddLibrary(unitOfWork, "M:/",
-            SeriesInFolder("Higurashi", "M:/Higurashi", "M:/Higurashi"),
-            SeriesInFolder("Higurashi Arc 1", "M:/Higurashi", "M:/Higurashi/Arc 1"));
+        var library = await AddLibrary(unitOfWork, Root,
+            SeriesInFolder("Higurashi", Root + "Higurashi", Root + "Higurashi"),
+            SeriesInFolder("Higurashi Arc 1", Root + "Higurashi", Root + "Higurashi/Arc 1"));
 
-        var series = await unitOfWork.SeriesRepository.GetSeriesThatContainsLowestFolderPathAsync(@"M:\Higurashi\Arc 1\Vol. 1");
+        var series = await unitOfWork.SeriesRepository.GetSeriesThatContainsLowestFolderPathAsync(library.Id, Root + "Higurashi/Arc 1/Vol. 1");
 
         Assert.Equal(["Higurashi Arc 1"], series.Select(s => s.Name));
     }
@@ -372,38 +373,100 @@ public class SeriesRepositoryTests(ITestOutputHelper testOutputHelper) : Abstrac
     public async Task GetSeriesThatContainsLowestFolderPathAsync_SharedFolder_ReturnsAll()
     {
         var (unitOfWork, _, _) = await CreateDatabase();
-        await AddLibrary(unitOfWork, "M:/",
-            SeriesInFolder("Twilight Princess", "M:/The Legend of Zelda", "M:/The Legend of Zelda"),
-            SeriesInFolder("Ocarina of Time", "M:/The Legend of Zelda", "M:/The Legend of Zelda"));
+        var library = await AddLibrary(unitOfWork, Root,
+            SeriesInFolder("Twilight Princess", Root + "The Legend of Zelda", Root + "The Legend of Zelda"),
+            SeriesInFolder("Ocarina of Time", Root + "The Legend of Zelda", Root + "The Legend of Zelda"));
 
-        var series = await unitOfWork.SeriesRepository.GetSeriesThatContainsLowestFolderPathAsync("M:/The Legend of Zelda/new.cbz");
+        var series = await unitOfWork.SeriesRepository.GetSeriesThatContainsLowestFolderPathAsync(library.Id, Root + "The Legend of Zelda/new.cbz");
 
         Assert.Equal(2, series.Count);
+    }
+
+    [Fact]
+    public async Task GetSeriesThatContainsLowestFolderPathAsync_FolderInTwoLibraries_OnlyThatLibrary()
+    {
+        var (unitOfWork, _, _) = await CreateDatabase();
+        await AddLibrary(unitOfWork, Root, SeriesInFolder("Zombie Tales", Root + "Comics", Root + "Comics/Zombie Tales"));
+        var comics = await AddLibrary(unitOfWork, Root + "Comics",
+            SeriesInFolder("Zombie Tales", Root + "Comics/Zombie Tales", Root + "Comics/Zombie Tales"));
+
+        var series = await unitOfWork.SeriesRepository.GetSeriesThatContainsLowestFolderPathAsync(comics.Id, Root + "Comics/Zombie Tales");
+
+        Assert.Equal(comics.Id, Assert.Single(series).LibraryId);
     }
 
     [Fact]
     public async Task GetSeriesByFolderPathAsync_MatchesFolderPathOrLowestFolderPath()
     {
         var (unitOfWork, _, _) = await CreateDatabase();
-        await AddLibrary(unitOfWork, "M:/",
-            SeriesInFolder("Higurashi Arc 1", "M:/Higurashi", "M:/Higurashi/Arc 1"));
+        var library = await AddLibrary(unitOfWork, Root,
+            SeriesInFolder("Higurashi Arc 1", Root + "Higurashi", Root + "Higurashi/Arc 1"));
 
-        Assert.Single(await unitOfWork.SeriesRepository.GetSeriesByFolderPathAsync("M:/Higurashi"));
-        Assert.Single(await unitOfWork.SeriesRepository.GetSeriesByFolderPathAsync(@"M:\Higurashi\Arc 1"));
-        Assert.Empty(await unitOfWork.SeriesRepository.GetSeriesByFolderPathAsync("M:/Higurashi/Arc 2"));
+        Assert.Single(await unitOfWork.SeriesRepository.GetSeriesByFolderPathAsync(library.Id, Root + "Higurashi"));
+        Assert.Single(await unitOfWork.SeriesRepository.GetSeriesByFolderPathAsync(library.Id, Root + "Higurashi/Arc 1"));
+        Assert.Empty(await unitOfWork.SeriesRepository.GetSeriesByFolderPathAsync(library.Id, Root + "Higurashi/Arc 2"));
     }
 
     [Fact]
     public async Task GetSeriesByFolderPathAsync_SharedPublisherFolder_ReturnsAll()
     {
         var (unitOfWork, _, _) = await CreateDatabase();
-        await AddLibrary(unitOfWork, "B:/",
-            SeriesInFolder("Easy Menu", "B:/Other/Cooking", "B:/Other/Cooking/Easy Menu"),
-            SeriesInFolder("Salt Fat Acid Heat", "B:/Other/Cooking", "B:/Other/Cooking/Salt Fat Acid Heat"));
+        var library = await AddLibrary(unitOfWork, Root,
+            SeriesInFolder("Easy Menu", Root + "Other/Cooking", Root + "Other/Cooking/Easy Menu"),
+            SeriesInFolder("Salt Fat Acid Heat", Root + "Other/Cooking", Root + "Other/Cooking/Salt Fat Acid Heat"));
 
-        var series = await unitOfWork.SeriesRepository.GetSeriesByFolderPathAsync("B:/Other/Cooking");
+        var series = await unitOfWork.SeriesRepository.GetSeriesByFolderPathAsync(library.Id, Root + "Other/Cooking");
 
         Assert.Equal(2, series.Count);
+    }
+
+    #endregion
+
+    #region HasAnySeriesForUserAsync
+
+    [Fact]
+    public async Task HasAnySeriesForUser_AgeRestrictedOnly_ReturnsFalse()
+    {
+        var (unitOfWork, context, _) = await CreateDatabase();
+        var library = new LibraryBuilder("Manga")
+            .WithSeries(new SeriesBuilder("Mature Series")
+                .WithMetadata(new SeriesMetadataBuilder().WithAgeRating(AgeRating.Mature).Build())
+                .Build())
+            .Build();
+        var user = new AppUserBuilder("eva", "eva@example.com").Build();
+        user.AgeRestriction = AgeRating.Teen;
+        user.Libraries.Add(library);
+        context.Users.Add(user);
+        await context.SaveChangesAsync();
+
+        Assert.False(await unitOfWork.SeriesRepository.HasAnySeriesForUserAsync(user.Id));
+
+        library.Series.Add(new SeriesBuilder("Teen Series")
+            .WithMetadata(new SeriesMetadataBuilder().WithAgeRating(AgeRating.Teen).Build())
+            .Build());
+        await context.SaveChangesAsync();
+
+        Assert.True(await unitOfWork.SeriesRepository.HasAnySeriesForUserAsync(user.Id));
+    }
+
+    [Fact]
+    public async Task HasAnySeriesForUser_NoLibraryAccess_ReturnsFalse()
+    {
+        var (unitOfWork, context, _) = await CreateDatabase();
+        var hidden = new LibraryBuilder("Hidden").WithSeries(new SeriesBuilder("Hidden Series").Build()).Build();
+        var granted = new LibraryBuilder("Granted").Build();
+        var user = new AppUserBuilder("mila", "mila@example.com").Build();
+        user.Libraries.Add(granted);
+        context.Library.Add(hidden);
+        context.Users.Add(user);
+        await context.SaveChangesAsync();
+
+        Assert.False(await unitOfWork.SeriesRepository.HasAnySeriesForUserAsync(user.Id));
+
+        granted.Series.Add(new SeriesBuilder("Granted Series").Build());
+        await context.SaveChangesAsync();
+
+        Assert.True(await unitOfWork.SeriesRepository.HasAnySeriesForUserAsync(user.Id));
     }
 
     #endregion

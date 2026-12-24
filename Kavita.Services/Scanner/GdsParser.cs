@@ -67,6 +67,26 @@ public class GdsParser(IDirectoryService directoryService, IDefaultParser imageP
         parentFolder = Regex.Replace(parentFolder, @"\s-{1,2}$", string.Empty, RegexOptions.None, Parser.RegexTimeout).Trim();
         parentFolder = Regex.Replace(parentFolder, @"\s~{1,2}$", string.Empty, RegexOptions.None, Parser.RegexTimeout).Trim();
         ret.Series = parentFolder;
+        // Some distributors place each volume in a separate folder named after
+        // the file. Preserve normal series folders, including bare 01권.epub.
+        if (ret.Format == MangaFormat.Epub && !enableMetadata &&
+            string.Equals(GetSeriesFolderName(filePath), fileName, StringComparison.OrdinalIgnoreCase))
+        {
+            var title = Regex.Replace(fileName, @"\s*\[[^\]]+\](?:\s+\d{4})?\s*$", "", MatchOptions, Parser.RegexTimeout).Trim();
+            var suffix = Regex.Match(title,
+                @"^(?<name>.+?)(?:(?:[.\s]+|(?<=[가-힣]))(?<num>\d{1,3}(?:\.\d+)?)\s*권?(?:\s*\(완결\))?|-(?<part>상|하))$",
+                MatchOptions, Parser.RegexTimeout);
+            ret.Series = suffix.Success ? suffix.Groups["name"].Value.Trim() : title;
+            ret.Volumes = suffix.Groups["num"].Success ? suffix.Groups["num"].Value :
+                suffix.Groups["part"].Success ? (suffix.Groups["part"].Value == "상" ? "1" : "2") : Parser.LooseLeafVolume;
+        }
+
+        if (ret.Format == MangaFormat.Epub && !enableMetadata &&
+            Regex.IsMatch(fileName, @"\]\s+(?:19|20)\d{2}$", MatchOptions, Parser.RegexTimeout) &&
+            fileName.EndsWith(ret.Volumes, StringComparison.Ordinal))
+        {
+            ret.Volumes = Parser.LooseLeafVolume;
+        }
 
         if (TryParseKoreanPart(fileName, out var part) && !SeriesAlreadyHasPartMarker(parentFolder, part))
         {

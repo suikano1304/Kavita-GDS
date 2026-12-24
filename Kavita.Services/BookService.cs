@@ -23,6 +23,7 @@ using Kavita.Models.Entities;
 using Kavita.Models.Entities.Enums;
 using Kavita.Models.Entities.Enums.User;
 using Kavita.Models.Extensions;
+using Kavita.Models.Images;
 using Kavita.Models.Metadata;
 using Kavita.Models.Parser;
 using Kavita.Services.Extensions;
@@ -42,7 +43,6 @@ namespace Kavita.Services;
 public partial class BookService(
     ILogger<BookService> logger,
     IDirectoryService directoryService,
-    IImageService imageService,
     IMediaErrorService mediaErrorService,
     IUnitOfWork unitOfWork)
     : IBookService
@@ -349,7 +349,8 @@ public partial class BookService(
         {
             if (!match.Success) continue;
             var importFile = match.Groups["Filename"].Value;
-            stylesheetHtml = stylesheetHtml.Replace(importFile, apiBase + NormalizePath(prepend + importFile));
+            stylesheetHtml = stylesheetHtml.Replace(importFile,
+                apiBase + EncodeResourcePath(NormalizePath(prepend + importFile)));
         }
     }
 
@@ -455,7 +456,7 @@ public partial class BookService(
             if (!Uri.TryCreate(imageFile, UriKind.Absolute, out _) && !imageFile.StartsWith("//", StringComparison.Ordinal))
             {
                 // UrlEncode here to transform ../ into an escaped version, which avoids blocking on nginx
-                image.Attributes.Add(key, $"{apiBase}" + Uri.EscapeDataString(imageFile));
+                image.Attributes.Add(key, $"{apiBase}" + EncodeResourcePath(imageFile));
             }
             else
             {
@@ -466,6 +467,11 @@ public partial class BookService(
             parent.AddClass("kavita-scale-width-container");
             image.AddClass("kavita-scale-width");
         }
+    }
+
+    internal static string EncodeResourcePath(string resourcePath)
+    {
+        return Uri.EscapeDataString(Uri.UnescapeDataString(resourcePath));
     }
 
 
@@ -801,7 +807,7 @@ public partial class BookService(
     {
         strictOpenError = null;
 
-        // default: Refactor this to use the Async version
+        // TODO: Refactor this to use the Async version
         try
         {
             return EpubReader.OpenBook(filePath, BookReaderOptions);
@@ -857,7 +863,7 @@ public partial class BookService(
         if (count == null || count.Content == "0")
         {
             // Treat this as a Collection
-            info.SeriesGroup += (string.IsNullOrEmpty(info.StoryArc) ? string.Empty : ",") +
+            info.SeriesGroup += (string.IsNullOrEmpty(info.SeriesGroup) ? string.Empty : ",") +
                                 readingListElem.Title.Replace(',', '_');
         }
         else
@@ -908,7 +914,10 @@ public partial class BookService(
 
     private static string AppendAuthor(EpubMetadataCreator person)
     {
-        return Parser.CleanAuthor(person.Creator) + ",";
+        // Remove , in the author name as they cause the author to be split later on
+        // To retain the , in the author name we will be required to use a different intermediate format
+        // for metadata (as opposed to ComicInfo)
+        return Parser.CleanAuthor(person.Creator).Replace(",", string.Empty) + ",";
     }
 
     private static (int year, int month, int day) GetPublicationDate(string? publicationDate)
@@ -1089,7 +1098,7 @@ public partial class BookService(
         return 0;
     }
 
-    private static string EscapeTags(string content)
+    public static string EscapeTags(string content)
     {
         content = Regex.Replace(content, @"<script(.*)(/>)", "<script$1></script>", RegexOptions.None, Parser.RegexTimeout);
         content = Regex.Replace(content, @"<title(.*)(/>)", "<title$1></title>", RegexOptions.None, Parser.RegexTimeout);
@@ -1125,6 +1134,59 @@ public partial class BookService(
         return dict;
     }
 
+    public async Task<int?> GetPageForFile(string filePath, string epubFile)
+    {
+        try
+        {
+            using var book = await EpubReader.OpenBookAsync(filePath, LenientBookReaderOptions);
+            if (book == null) return null;
+
+            var counter = 0;
+            foreach (var contentFileRef in await book.GetReadingOrderAsync())
+            {
+                if (contentFileRef.FilePath.Equals(epubFile, StringComparison.InvariantCultureIgnoreCase) ||
+                    contentFileRef.Key.Equals(epubFile, StringComparison.InvariantCultureIgnoreCase))
+                {
+                    return counter;
+                }
+
+                counter++;
+            }
+
+            return null;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    public async Task<string?> GetFileForPage(string filePath, int page)
+    {
+        try
+        {
+            using var book = await EpubReader.OpenBookAsync(filePath, LenientBookReaderOptions);
+            if (book == null) return null;
+
+            var counter = 0;
+            foreach (var contentFileRef in await book.GetReadingOrderAsync())
+            {
+                if (counter == page)
+                {
+                    return contentFileRef.FilePath;
+                }
+
+                counter++;
+            }
+
+            return null;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
     public async Task<IDictionary<int, int>?> GetWordCountsPerPage(string bookFilePath, CancellationToken ct = default)
     {
         var ret = new Dictionary<int, int>();
@@ -1134,7 +1196,7 @@ public partial class BookService(
             var book = bookLease.Book;
             if (book == null) return null;
 
-            var mappings = await CreateKeyToPageMappingAsync(book, ct);
+            var mappings = await CreateKeyToPageMappingAsync(book);
 
             var doc = new HtmlDocument {OptionFixNestedTags = true};
 
@@ -1149,7 +1211,7 @@ public partial class BookService(
                 var body = GetBodyOrCreate(doc, book);
 
                 // Find all words in the html body
-                ret.Add(page, CountLettersInBody(body));
+                ret.TryAdd(page, CountLettersInBody(body));
             }
 
         }
@@ -1536,6 +1598,38 @@ public partial class BookService(
         var contentType = GetContentType(bookFile.ContentType);
 
         return BookResourceResultDto.Success(content, contentType, requestedKey);
+    }
+
+    public async Task<(HtmlDocument?, int)> GetDocumentAsync(string filePath, string fileRef, int? filePos)
+    {
+        try
+        {
+            using var book = await EpubReader.OpenBookAsync(filePath, LenientBookReaderOptions);
+            if (book == null) return (null, 0);
+
+            var readingOrder = await book.GetReadingOrderAsync();
+
+            var contentRef = readingOrder.FirstOrDefault(f => f.FilePath == fileRef);
+            if (contentRef == null && filePos != null)
+            {
+                contentRef = readingOrder.ElementAtOrDefault(filePos.Value);
+            }
+
+            if (contentRef == null) return (null, 0);
+
+            var content = await contentRef.ReadContentAsync();
+
+            var doc = new HtmlDocument { OptionFixNestedTags = true };
+            doc.LoadHtml(EscapeTags(content));
+
+            return (doc, filePos ?? readingOrder.IndexOf(contentRef));
+        }
+        catch (Exception ex)
+        {
+            logger.LogError(ex, "Failed to read document {FileRef}@{FilePos} in {Path}", fileRef.Sanitize(), filePos, filePath.Sanitize());
+        }
+
+        return (null, 0);
     }
 
 
@@ -2152,26 +2246,18 @@ public partial class BookService(
         throw new KavitaException("epub-html-missing");
     }
 
-    /// <summary>
-    /// Extracts the cover image to covers directory and returns file path back
-    /// </summary>
-    /// <param name="fileFilePath"></param>
-    /// <param name="fileName">Name of the new file.</param>
-    /// <param name="outputDirectory">Where to output the file, defaults to covers directory</param>
-    /// <param name="encodeFormat">When saving the file, use encoding</param>
-    /// <returns></returns>
-    public string GetCoverImage(string fileFilePath, string fileName, string outputDirectory, EncodeFormat encodeFormat, CoverImageSize size = CoverImageSize.Default)
+    public OpenedCover? OpenCover(string fileFilePath)
     {
-        if (!IsValidFile(fileFilePath)) return string.Empty;
+        if (!IsValidFile(fileFilePath)) return null;
 
         if (Parser.IsPdf(fileFilePath))
         {
-            return GetPdfCoverImage(fileFilePath, fileName, outputDirectory, encodeFormat, size);
+            return OpenPdfCover(fileFilePath);
         }
 
-        using var epubLease = OpenEpubBook(fileFilePath, LenientBookReaderOptions);
+        var epubLease = OpenEpubBook(fileFilePath, LenientBookReaderOptions);
         var epubBook = epubLease.Book;
-        if (epubBook == null) return string.Empty;
+        if (epubBook == null) { epubLease.Dispose(); return null; }
 
         try
         {
@@ -2180,18 +2266,22 @@ public partial class BookService(
                                     ?? epubBook.Content.Images.Local.FirstOrDefault(file => Parser.IsCoverImage(file.FilePath))
                                     ?? epubBook.Content.Images.Local.FirstOrDefault();
 
-            if (coverImageContent == null) return string.Empty;
-            using var stream = coverImageContent.GetContentStream();
+            if (coverImageContent == null)
+            {
+                epubLease.Dispose();
+                return null;
+            }
 
-            return imageService.WriteCoverThumbnail(stream, fileName, outputDirectory, encodeFormat, size);
+            return new OpenedCover(new ImageSource.FromStream(coverImageContent.GetContentStream()), epubLease);
         }
         catch (Exception ex)
         {
+            epubLease.Dispose();
             logger.LogWarning(ex, "[BookService] There was a critical error and prevented thumbnail generation on {BookFile}. Defaulting to no cover image", fileFilePath);
             mediaErrorService.ReportMediaIssue(fileFilePath, MediaErrorProducer.BookService, MediaErrorReason.CoverFailed, ex);
         }
 
-        return string.Empty;
+        return null;
     }
 
     public static string? GetChapterTitleFromToC(ICollection<BookChapterItem>? tableOfContents, int pageNumber)
@@ -2217,28 +2307,29 @@ public partial class BookService(
     }
 
 
-    private string GetPdfCoverImage(string fileFilePath, string fileName, string outputDirectory, EncodeFormat encodeFormat, CoverImageSize size)
+    private OpenedCover? OpenPdfCover(string fileFilePath)
     {
+        Stream? stream = null;
         try
         {
             using var docReader = DocLib.Instance.GetDocReader(fileFilePath, new PageDimensions(1080, 1920));
-            if (docReader.GetPageCount() == 0) return string.Empty;
+            if (docReader.GetPageCount() == 0) return null;
 
-            using var stream = StreamManager.GetStream("BookService.GetPdfPage");
+            stream = StreamManager.GetStream("BookService.GetPdfPage");
             GetPdfPage(docReader, 0, stream);
 
-            return imageService.WriteCoverThumbnail(stream, fileName, outputDirectory, encodeFormat, size);
-
+            return new OpenedCover(new ImageSource.FromStream(stream));
         }
         catch (Exception ex)
         {
+            stream?.Dispose();
             logger.LogWarning(ex,
                 "[BookService] There was a critical error and prevented thumbnail generation on {BookFile}. Defaulting to no cover image",
                 fileFilePath);
             mediaErrorService.ReportMediaIssue(fileFilePath, MediaErrorProducer.BookService, MediaErrorReason.CoverFailed, ex);
         }
 
-        return string.Empty;
+        return null;
     }
 
     /// <summary>

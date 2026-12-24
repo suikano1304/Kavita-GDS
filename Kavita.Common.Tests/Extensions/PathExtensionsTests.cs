@@ -22,14 +22,11 @@ public class PathExtensionsTests
     // The drive root in every spelling is the folder itself, never inside it
     [InlineData("M:", "M:/", false, true)]
     [InlineData("M:/", "M:/", false, true)]
-    [InlineData(@"M:\", "M:/", false, true)]
-    [InlineData("M:", @"M:\", false, true)]
     [InlineData("/", "/", false, true)]
     [InlineData("/manga", "/manga/", false, true)]
     // Real children
     [InlineData("M:/Accel World", "M:/", true, true)]
     [InlineData("M:/Accel World", "M:", true, true)]
-    [InlineData(@"M:\Accel World\v01.cbz", @"M:\", true, true)]
     [InlineData("/manga/Accel World", "/", true, true)]
     [InlineData("/manga/Accel World/", "/manga", true, true)]
     [InlineData("B:/Fiction/Author/Book.epub", "B:/Fiction", true, true)]
@@ -51,6 +48,19 @@ public class PathExtensionsTests
     {
         Assert.Equal(inside, path.IsInsideFolder(folder));
         Assert.Equal(sameOrInside, path.IsSameOrInsideFolder(folder));
+    }
+
+    [Theory]
+    [InlineData(@"M:\", "M:/", false, true)]
+    [InlineData("M:", @"M:\", false, true)]
+    [InlineData(@"M:\Accel World\v01.cbz", @"M:\", true, true)]
+    public void IsInsideFolder_BackslashSpellings_MatchOnlyOnWindows(string path, string folder, bool insideOnWindows,
+        bool sameOrInsideOnWindows)
+    {
+        var isWindows = OperatingSystem.IsWindows();
+
+        Assert.Equal(isWindows && insideOnWindows, path.IsInsideFolder(folder));
+        Assert.Equal(isWindows && sameOrInsideOnWindows, path.IsSameOrInsideFolder(folder));
     }
 
     #endregion
@@ -90,6 +100,47 @@ public class PathExtensionsTests
     public void FolderOf_IsInItsOwnFolder(string path, string folder)
     {
         Assert.True(path.FolderOf().IsSameOrInsideFolder(folder));
+    }
+
+    #endregion
+
+    #region SanitizeFileName
+
+    [Theory]
+    [InlineData("Civil War.cbl", "Civil War.cbl")]
+    [InlineData("Marvel – 日本.cbl", "Marvel – 日本.cbl")]
+    [InlineData("a/b.cbl", "b.cbl")]
+    [InlineData(@"..\..\kavita.cbl", "kavita.cbl")]
+    [InlineData("../../config/kavita.db", "kavita.db")]
+    [InlineData("list\n.cbl", "list.cbl")]
+    [InlineData("..", "")]
+    [InlineData(".", "")]
+    [InlineData("folder/", "")]
+    [InlineData("", "")]
+    public void SanitizeFileName_KeepsOnlyABareName(string input, string expected)
+    {
+        Assert.Equal(expected, input.SanitizeFileName());
+    }
+
+    #endregion
+
+    #region UrlFilePath
+
+    [Theory]
+    [InlineData("https://x.invalid/lists/Civil%20War.cbl?dl=1", "/lists/Civil War.cbl")]
+    [InlineData("https://x.invalid/a%2Fb.cbl", "/a/b.cbl")]
+    [InlineData("https://x.invalid/", "/")]
+    [InlineData("not a url", "")]
+    [InlineData("", "")]
+    public void UrlFilePath_ReturnsTheDecodedPath(string input, string expected)
+    {
+        Assert.Equal(expected, input.UrlFilePath());
+    }
+
+    [Fact]
+    public void UrlFilePath_EncodedTraversal_SanitizesToABareName()
+    {
+        Assert.Equal("kavita.cbl", "https://x.invalid/a/..%2F..%2Fkavita.cbl".UrlFilePath().SanitizeFileName());
     }
 
     #endregion

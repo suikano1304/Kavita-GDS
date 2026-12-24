@@ -32,6 +32,10 @@ export class MediaErrorReasonPipe implements PipeTransform {
         return this.t('metadata-unreadable');
       case MediaErrorReason.EpubNotStrict:
         return this.t('epub-not-strict');
+      case MediaErrorReason.AmbiguousSeries:
+        return this.t('ambiguous-series');
+      case MediaErrorReason.KepubConversionFailed:
+        return this.t('kepub-conversion-failed');
     }
   }
 

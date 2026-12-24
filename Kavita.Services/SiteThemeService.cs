@@ -2,10 +2,8 @@
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
-using System.Text.Json.Serialization;
 using System.Threading;
 using System.Threading.Tasks;
-using Flurl.Http;
 using HtmlAgilityPack;
 using Kavita.API.Database;
 using Kavita.API.Services;
@@ -18,35 +16,14 @@ using Kavita.Models.DTOs.SignalR;
 using Kavita.Models.DTOs.Theme;
 using Kavita.Models.Entities;
 using Kavita.Models.Entities.Enums.Theme;
+using Kavita.Models.Misc;
 using Kavita.Services.Extensions;
 using Kavita.Services.Scanner;
 using Markdig;
-using Microsoft.Extensions.Caching.Memory;
 using Microsoft.Extensions.Logging;
-using Microsoft.Net.Http.Headers;
-using Newtonsoft.Json;
 using Markdown = Markdig.Markdown;
 
 namespace Kavita.Services;
-
-internal class GitHubContent
-{
-    [JsonProperty("name")]
-    public string Name { get; set; }
-
-    [JsonProperty("path")]
-    public string Path { get; set; }
-
-    [JsonProperty("type")]
-    public string Type { get; set; }
-
-    [JsonPropertyName("download_url")]
-    [JsonProperty("download_url")]
-    public string DownloadUrl { get; set; }
-
-    [JsonProperty("sha")]
-    public string Sha { get; set; }
-}
 
 /// <summary>
 /// The readme of the Theme repo
@@ -64,21 +41,16 @@ public class ThemeService(
     IUnitOfWork unitOfWork,
     IEventHub eventHub,
     ILogger<ThemeService> logger,
-    IMemoryCache cache)
+    IGithubApiService githubApiService)
     : IThemeService
 {
     private readonly MarkdownPipeline _markdownPipeline = new MarkdownPipelineBuilder().UseGithub().Build();
 
-    private readonly MemoryCacheEntryOptions _cacheOptions = new MemoryCacheEntryOptions()
-        .SetSize(1)
-        .SetAbsoluteExpiration(TimeSpan.FromMinutes(30));
-
-    private const string GithubBaseUrl = "https://api.github.com";
-
-    /// <summary>
-    /// Used for refreshing metadata around themes
-    /// </summary>
-    private const string GithubReadme = "https://raw.githubusercontent.com/Kareadita/Themes/main/README.md";
+    private const string ThemesRepo = "Kareadita/Themes";
+    private const string Branch = "main";
+    private const string NativeThemesFolder = "Native Themes";
+    private static readonly TimeSpan CacheTtl = TimeSpan.FromHours(4);
+    private const long MaxThemeFileSize = 2 * 1024 * 1024; // 2MB (Elegant is ~100KB)
 
     /// <summary>
     /// Given a themeId, return the content inside that file
@@ -98,56 +70,36 @@ public class ThemeService(
 
     public async Task<List<DownloadableSiteThemeDto>> GetDownloadableThemes(CancellationToken ct = default)
     {
-        const string cacheKey = "browse";
         // Avoid a duplicate Dark issue some users faced during migration
         var existingThemes = (await unitOfWork.SiteThemeRepository.GetThemeDtos())
             .GroupBy(k => k.Name)
             .ToDictionary(g => g.Key, g => g.First());
 
-        if (cache.TryGetValue(cacheKey, out List<DownloadableSiteThemeDto>? themes) && themes != null)
-        {
-            foreach (var t in themes)
-            {
-                t.AlreadyDownloaded = existingThemes.ContainsKey(t.Name);
-            }
-            return themes;
-        }
+        var tree = await githubApiService.GetTreeAsync(ThemesRepo, Branch, CacheTtl, ct);
+        if (!tree.HasValue) throw new KavitaException("github-unavailable");
 
-        // Fetch contents of the Native Themes directory
-        var themesContents = await GetDirectoryContent("Native%20Themes", ct);
+        var themeDirectories = tree.Value.GetChildren(NativeThemesFolder).Where(e => e.IsFolder).ToList();
 
-        // Filter out directories
-        var themeDirectories = themesContents.Where(c => c.Type == "dir").ToList();
-
-        // Get the Readme and augment the theme data
-        var themeMetadata = await GetReadme();
+        var themeMetadata = await GetReadme(ct);
 
         var themeDtos = new List<DownloadableSiteThemeDto>();
         foreach (var themeDir in themeDirectories)
         {
             var themeName = themeDir.Name.Trim();
+            var themeContents = GetFiles(tree.Value, themeDir.Path);
 
-            // Fetch contents of the theme directory
-            var themeContents = await GetDirectoryContent(themeDir.Path, ct);
-
-
-            // Find css and preview files
             var cssFile = themeContents.FirstOrDefault(c => c.Name.EndsWith(".css"));
-            var previewUrls = GetPreviewUrls(themeContents);
-
             if (cssFile == null) continue;
-
-            var cssUrl = cssFile.DownloadUrl;
-
 
             var dto = new DownloadableSiteThemeDto()
             {
                 Name = themeName,
-                CssUrl = cssUrl,
+                CssUrl = GetRawUrl(cssFile),
                 CssFile = cssFile.Name,
-                PreviewUrls = previewUrls,
+                PreviewUrls = GetPreviewUrls(themeContents),
                 Sha = cssFile.Sha,
                 Path = themeDir.Path,
+                AlreadyDownloaded = existingThemes.ContainsKey(themeName),
             };
 
             if (themeMetadata.TryGetValue(themeName, out var metadata))
@@ -155,57 +107,47 @@ public class ThemeService(
                 dto.Author = metadata.Author;
                 dto.LastCompatibleVersion = metadata.LastCompatible.ToString();
                 dto.IsCompatible = BuildInfo.Version <= metadata.LastCompatible;
-                dto.AlreadyDownloaded = existingThemes.ContainsKey(themeName);
                 dto.Description = metadata.Description;
             }
 
             themeDtos.Add(dto);
         }
 
-        cache.Set(cacheKey, themeDtos, _cacheOptions);
-
         return themeDtos;
     }
 
-    private static List<string> GetPreviewUrls(IEnumerable<GitHubContent> themeContents)
+    private List<string> GetPreviewUrls(IEnumerable<GithubTree.Entry> themeContents)
     {
         return themeContents
-            .Where(c => Parser.IsImage(c.Name) )
-            .Select(p => p.DownloadUrl)
+            .Where(c => Parser.IsImage(c.Name))
+            .Select(GetRawUrl)
             .ToList();
     }
 
-    private static async Task<IList<GitHubContent>> GetDirectoryContent(string path, CancellationToken ct = default)
+    private static List<GithubTree.Entry> GetFiles(GithubTree tree, string folderPath)
     {
-        var json = await $"{GithubBaseUrl}/repos/Kareadita/Themes/contents/{path}"
-            .WithHeader(HeaderNames.Accept, "application/vnd.github+json")
-            .WithHeader(HeaderNames.UserAgent, "Kavita")
-            .GetStringAsync(cancellationToken: ct);
+        return tree.GetChildren(folderPath).Where(e => e.IsFile).ToList();
+    }
 
-        return string.IsNullOrEmpty(json) ? [] : JsonConvert.DeserializeObject<List<GitHubContent>>(json) ?? [];
+    private string GetRawUrl(GithubTree.Entry entry)
+    {
+        return githubApiService.GetRawUrl(ThemesRepo, Branch, entry.Path);
     }
 
     /// <summary>
     /// Returns a map of all Native Themes names mapped to their metadata
     /// </summary>
     /// <returns></returns>
-    private async Task<IDictionary<string, ThemeMetadata>> GetReadme()
+    private async Task<IDictionary<string, ThemeMetadata>> GetReadme(CancellationToken ct = default)
     {
-        // Try and delete a Readme file if it already exists
-        var existingReadmeFile = directoryService.FileSystem.Path.Join(directoryService.TempDirectory, "README.md");
-        if (directoryService.FileSystem.File.Exists(existingReadmeFile))
-        {
-            directoryService.DeleteFiles([existingReadmeFile]);
-        }
+        var themes = new Dictionary<string, ThemeMetadata>();
 
-        var tempDownloadFile = await GithubReadme.DownloadFileAsync(directoryService.TempDirectory);
+        var readme = await githubApiService.DownloadRawAsync(ThemesRepo, Branch, "README.md", CacheTtl, ct);
+        if (!readme.HasValue) return themes;
 
-        // Read file into Markdown
-        var htmlContent  = Markdown.ToHtml(await directoryService.FileSystem.File.ReadAllTextAsync(tempDownloadFile), _markdownPipeline);
+        var htmlContent  = Markdown.ToHtml(readme.Value, _markdownPipeline);
         var htmlDoc = new HtmlDocument();
         htmlDoc.LoadHtml(htmlContent);
-
-        var themes = new Dictionary<string, ThemeMetadata>();
 
         var table = htmlDoc.DocumentNode.SelectSingleNode("//h2[text()='Native Themes']/following-sibling::table[1]");
 
@@ -235,61 +177,76 @@ public class ThemeService(
     }
 
 
-    private async Task<string> DownloadSiteTheme(DownloadableSiteThemeDto dto)
+    private async Task<string?> DownloadThemeFile(GithubTree.Entry cssFile, CancellationToken ct)
     {
-        if (string.IsNullOrEmpty(dto.Sha))
+        var fileName = directoryService.FileSystem.Path.GetFileName(cssFile.Name);
+        if (string.IsNullOrEmpty(fileName) || !fileName.EndsWith(".css", StringComparison.OrdinalIgnoreCase))
         {
-            throw new ArgumentException("SHA cannot be null or empty for already downloaded themes.");
+            logger.LogWarning("Refusing to download theme file {Path}, not a css file", cssFile.Path);
+            return null;
         }
 
+        if (cssFile.Size > MaxThemeFileSize)
+        {
+            logger.LogWarning("Refusing to download theme file {Path}, {Size} bytes exceeds the {Max} byte limit",
+                cssFile.Path, cssFile.Size, MaxThemeFileSize);
+            return null;
+        }
+
+        var content = await githubApiService.DownloadRawAsync(ThemesRepo, Branch, cssFile.Path, ct: ct);
+        if (!content.HasValue || content.Value.Length > MaxThemeFileSize) return null;
+
         directoryService.ExistOrCreate(directoryService.SiteThemeDirectory);
-        var existingTempFile = directoryService.FileSystem.Path.Join(directoryService.SiteThemeDirectory,
-            directoryService.FileSystem.FileInfo.New(dto.CssUrl).Name);
-        directoryService.DeleteFiles([existingTempFile]);
+        var finalLocation = directoryService.FileSystem.Path.Join(directoryService.SiteThemeDirectory, fileName);
+        await directoryService.FileSystem.File.WriteAllTextAsync(finalLocation, content.Value, ct);
 
-        var tempDownloadFile = await FlurlConfiguration.CreateSafeRequest(dto.CssUrl)
-            .DownloadFileAsync(directoryService.TempDirectory);
-
-        // Validate the hash on the downloaded file
-        // if (!_fileService.ValidateSha(tempDownloadFile, dto.Sha))
-        // {
-        //     throw new KavitaException("Cannot download theme, hash does not match");
-        // }
-
-        directoryService.CopyFileToDirectory(tempDownloadFile, directoryService.SiteThemeDirectory);
-        var finalLocation = directoryService.FileSystem.Path.Join(directoryService.SiteThemeDirectory, dto.CssFile);
-
-        return finalLocation;
+        return fileName;
     }
 
 
-    public async Task<SiteTheme> DownloadRepoTheme(DownloadableSiteThemeDto dto, CancellationToken ct = default)
+    public async Task<SiteTheme> DownloadRepoTheme(string themeName, CancellationToken ct = default)
     {
-
-        // Validate we don't have a collision with existing or existing doesn't already exist
-        var existingThemes = directoryService.ScanFiles(directoryService.SiteThemeDirectory, string.Empty).Select(f => f.Path).ToList();
-        if (existingThemes.Any(f => Path.GetFileName(f) == dto.CssFile))
+        themeName = themeName.Trim();
+        if (string.IsNullOrEmpty(themeName))
         {
-            // This can happen if you delete then immediately download (to refresh). We should just delete the old file and download. Users can always rollback their version with github directly
-            directoryService.DeleteFiles(existingThemes.Where(f => Path.GetFileName(f) == dto.CssFile));
+            throw new KavitaException("theme-doesnt-exist");
         }
 
-        var finalLocation = await DownloadSiteTheme(dto);
+        var downloadable = (await GetDownloadableThemes(ct))
+                           .FirstOrDefault(t => t.Name.Equals(themeName, StringComparison.OrdinalIgnoreCase));
+        if (downloadable == null)
+        {
+            throw new KavitaException("theme-doesnt-exist");
+        }
+
+        var tree = await githubApiService.GetTreeAsync(ThemesRepo, Branch, CacheTtl, ct);
+        if (!tree.HasValue) throw new KavitaException("github-unavailable");
+
+        var cssFile = tree.Value.Find($"{downloadable.Path}/{downloadable.CssFile}") ?? throw new KavitaException("theme-doesnt-exist");
+
+        var existingThemes = await unitOfWork.SiteThemeRepository.GetThemes();
+        if (existingThemes.Any(t => t.NormalizedName == downloadable.Name.ToNormalized() ||
+                                    string.Equals(t.FileName, cssFile.Name, StringComparison.OrdinalIgnoreCase)))
+        {
+            throw new KavitaException("theme-already-exists");
+        }
+
+        var fileName = await DownloadThemeFile(cssFile, ct) ?? throw new KavitaException("theme-download-failed");
 
         // Create a new entry and note that this is downloaded
         var theme = new SiteTheme()
         {
-            Name = dto.Name,
-            NormalizedName = dto.Name.ToNormalized(),
-            FileName = directoryService.FileSystem.Path.GetFileName(finalLocation),
+            Name = downloadable.Name,
+            NormalizedName = downloadable.Name.ToNormalized(),
+            FileName = fileName,
             Provider = ThemeProvider.Custom,
             IsDefault = false,
-            GitHubPath = dto.Path,
-            Description = dto.Description,
-            PreviewUrls = string.Join('|', dto.PreviewUrls),
-            Author = dto.Author,
-            ShaHash = dto.Sha,
-            CompatibleVersion = dto.LastCompatibleVersion,
+            GitHubPath = downloadable.Path,
+            Description = downloadable.Description,
+            PreviewUrls = string.Join('|', downloadable.PreviewUrls),
+            Author = downloadable.Author,
+            ShaHash = cssFile.Sha,
+            CompatibleVersion = downloadable.LastCompatibleVersion,
         };
         unitOfWork.SiteThemeRepository.Add(theme);
 
@@ -299,16 +256,24 @@ public class ThemeService(
         await eventHub.SendMessageAsync(MessageFactory.NotificationProgress,
             MessageFactory.SiteThemeProgressEvent(directoryService.FileSystem.Path.GetFileName(theme.FileName), theme.Name,
                 ProgressEventType.Ended), ct: ct);
+
         return theme;
     }
 
     public async Task SyncThemes(CancellationToken ct = default)
     {
+        var tree = await githubApiService.GetTreeAsync(ThemesRepo, Branch, CacheTtl, ct);
+        if (!tree.HasValue)
+        {
+            logger.LogWarning("Skipping Sync Themes, GitHub is unavailable");
+            return;
+        }
+
         var themes = await unitOfWork.SiteThemeRepository.GetThemes();
-        var themeMetadata = await GetReadme();
+        var themeMetadata = await GetReadme(ct);
         foreach (var theme in themes)
         {
-            await SyncTheme(theme, themeMetadata);
+            await SyncTheme(theme, tree.Value, themeMetadata, ct);
         }
         logger.LogInformation("Sync Themes complete");
     }
@@ -317,8 +282,11 @@ public class ThemeService(
     /// If the Theme is from the Theme repo, see if there is a new version that is compatible
     /// </summary>
     /// <param name="theme"></param>
+    /// <param name="tree">The Theme repo tree</param>
     /// <param name="themeMetadata">The Readme information</param>
-    private async Task SyncTheme(SiteTheme? theme, IDictionary<string, ThemeMetadata> themeMetadata)
+    /// <param name="ct"></param>
+    private async Task SyncTheme(SiteTheme? theme, GithubTree tree, IDictionary<string, ThemeMetadata> themeMetadata,
+        CancellationToken ct = default)
     {
         // Given a theme, first validate that it is applicable
         if (theme == null || theme.Provider == ThemeProvider.System || string.IsNullOrEmpty(theme.GitHubPath))
@@ -334,7 +302,7 @@ public class ThemeService(
         }
 
 
-        var themeContents = await GetDirectoryContent(theme.GitHubPath);
+        var themeContents = GetFiles(tree, theme.GitHubPath);
         var cssFile = themeContents.FirstOrDefault(c => c.Name.EndsWith(".css"));
 
         if (cssFile == null) return;
@@ -352,15 +320,12 @@ public class ThemeService(
         if (hasUpdated)
         {
             logger.LogDebug("Theme {ThemeName} is out of date, updating", theme.Name);
-            var tempLocation = directoryService.FileSystem.Path.Join(directoryService.TempDirectory, theme.FileName);
 
-            directoryService.DeleteFiles([tempLocation]);
-
-            var location = await FlurlConfiguration.CreateSafeRequest(cssFile.DownloadUrl)
-                .DownloadFileAsync(directoryService.TempDirectory);
-            if (directoryService.FileSystem.File.Exists(location))
+            var fileName = await DownloadThemeFile(cssFile, ct);
+            if (fileName != null)
             {
-                directoryService.CopyFileToDirectory(location, directoryService.SiteThemeDirectory);
+                theme.FileName = fileName;
+                theme.ShaHash = cssFile.Sha;
                 logger.LogInformation("Updated Theme on disk for {ThemeName}", theme.Name);
             }
         }
@@ -482,7 +447,7 @@ public class ThemeService(
             if (!directoryService.FileSystem.File.Exists(newLocation))
             {
                 logger.LogInformation("Copying Deleted theme file ({FileName}) to config/temp, it will be removed at midnight", theme.FileName);
-                directoryService.CopyFileToDirectory(existingLocation, newLocation);
+                directoryService.CopyFileToDirectory(existingLocation, directoryService.TempDirectory);
             }
 
             directoryService.DeleteFiles([existingLocation]);

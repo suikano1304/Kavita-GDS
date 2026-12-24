@@ -163,7 +163,7 @@ public class DownloadController(
 
         try
         {
-            return await DownloadFiles(files, $"download_{Username!}_v{volumeId}", $"{series!.Name} - Volume {volume.Name}.zip", correlationId, ct);
+            return await DownloadFiles(files, $"download_{UserId}_v{volumeId}", $"{series!.Name} - Volume {volume.Name}.zip", correlationId, ct);
         }
         catch (KavitaException ex)
         {
@@ -197,7 +197,7 @@ public class DownloadController(
         try
         {
             return await DownloadFiles(files,
-                $"download_{Username!}_c{chapterId}",
+                $"download_{UserId}_c{chapterId}",
                 $"{series!.Name} - Chapter {chapter.GetNumberTitle()}.zip",
                 correlationId, ct);
         }
@@ -300,7 +300,7 @@ public class DownloadController(
         var files = await unitOfWork.SeriesRepository.GetFilesForSeriesAsync(seriesId, ct);
         try
         {
-            return await DownloadFiles(files, $"download_{Username!}_s{seriesId}", $"{series.Name}.zip", correlationId, ct);
+            return await DownloadFiles(files, $"download_{UserId}_s{seriesId}", $"{series.Name}.zip", correlationId, ct);
         }
         catch (KavitaException ex)
         {

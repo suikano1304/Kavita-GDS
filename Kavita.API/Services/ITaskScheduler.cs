@@ -11,7 +11,8 @@ public interface ITaskScheduler
     Task ScheduleStatsTasks(CancellationToken cancellationToken = default);
     void ScheduleUpdaterTasks();
     Task ScheduleKavitaPlusTasks(CancellationToken cancellationToken = default);
-    Task EnqueueScanFolderAsync(ScanFolderRequest request, TimeSpan delay);
+    Task EnqueueScanFolderFromWatcherAsync(string changedPath, bool isDirectory);
+    Task EnqueueScanFolderFromApiAsync(string path, bool abortOnNoSeriesMatch);
     Task EnqueueScanLibrary(int libraryId, bool force = false);
     Task EnqueueScanLibraries(bool force = false);
     void CleanupChapters(int[] chapterIds);
@@ -20,12 +21,12 @@ public interface ITaskScheduler
     Task EnqueueScanSeries(int libraryId, int seriesId, bool forceUpdate = false);
     /// <summary>
     /// Runs the delayed scan asked for first in a minute, moves the rest three hours after it, and drops duplicates
+    /// and requests another one covers
     /// </summary>
     Task RetimeDelayedScans();
     void AnalyzeFilesForSeries(int libraryId, int seriesId, bool forceUpdate = false);
     void CancelStatsTasks();
     Task RunStatCollection();
-    void ConvertAllCoversToEncoding();
     Task CleanupDbEntries();
     Task CheckForUpdate(CancellationToken cancellationToken = default);
 }

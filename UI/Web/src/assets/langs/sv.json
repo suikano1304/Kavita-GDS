@@ -3,7 +3,7 @@
         "username": "{{common.username}}",
         "password": "{{common.password}}",
         "title": "Logga in på ditt konto",
-        "forgot-password": "Glömt lösenord?",
+        "forgot-password": "Glömt lösenordet?",
         "submit": "Logga in",
         "oidc": "OpenID Connect"
     },
@@ -252,7 +252,6 @@
         "name-header": "Namn",
         "title": "Välj en mapp",
         "path-label": "Sökväg",
-        "share": "Dela",
         "path-placeholder": "Börja skriva eller välj sökväg",
         "instructions": "Välj en mapp för att öppna den. Ser du ingen mapp? Försök / först."
     },
@@ -477,42 +476,31 @@
         "name-label": "Namn",
         "last-scanned-label": "Senast Skannad:",
         "type-tooltip": "Bibliotekstypen avgör hur filnamn tolkas och om användargränssnittet visar Kapitlar (Manga) eller Nummer (Serier). Kolla wiki-sidan för mer information om skillnaderna mellan bibliotekstyperna.",
-        "naming-conventions-part-3": "Kontrollera den här länken för att se till att du följer instruktionerna, annars kanske filerna inte visas i skanningen.",
         "manage-reading-list-tooltip": "Ska Kavita skapa läslistor från StoryArc/StoryArcNumber och AlternativeSeries/AlternativeCount-taggar som finns i ComicInfo.xml/opf-filer?",
         "force-scan-tooltip": "Detta kommer att tvinga en genomsökning av biblioteket, som om det vore en ny skanning",
         "type-label": "Typ",
-        "naming-conventions-part-1": "Kavita har ",
-        "folder-watching-tooltip": "Åsidosätt serverns mappövervakning för detta bibliotek. Om avstängt kommer mappövervakning inte att köras på de mappar som detta bibliotek innehåller. Om bibliotek delar mappar kan de ändå genomsökas. Skanning kommer alltid att vänta 10 minuter innan den triggas.",
         "add-title": "Lägg till Bibliotek",
         "folder-description": "Lägg till mappar till ditt bibliotek",
         "browse": "Bläddra efter Mediamappar",
         "file-type-group-label": "Filtyper",
         "manage-reading-list-label": "Hantera läslistor",
         "manage-collection-label": "Hantera Samlingar",
-        "help-us-part-2": "vår guide",
         "exclude-patterns-tooltip": "Konfigurera ett mönsteruppsättning (Global-syntax) som Kavita kommer att matcha när den genomsöker kataloger och utesluta från skanningsresultaten.",
         "next": "Nästa",
-        "help-us-part-1": "Hjälp oss genom att följa ",
-        "naming-conventions-part-2": "mapp-krav.",
         "manage-collection-tooltip": "Ska Kavita skapa samlingar från SeriesGroup-taggar som finns i ComicInfo.xml/opf-filer?",
         "library-name-unique": "Biblioteksnamn måste vara unika",
-        "kavitaplus-eligible-tooltip": "Stöder Kavita+ metadatafunktioner och/eller scrobbling",
         "allow-scrobbling-label": "Tillåt Scrobbling",
-        "cover-description": "Anpassade biblioteksbilder och ikoner är valfria",
         "cover-description-extra": "Biblioteksbilden bör inte vara för stor. Sikta på en liten fil, 32x32 pixlar i storlek. Kavita utför ingen validering av storleken.",
         "allow-metadata-matching-tooltip": "Ska Kavita ladda ner metadata för Serier inom detta bibliotek? Detta kommer endast att ske om servern har en aktiv Kavita+ prenumeration.",
         "file-type-group-tooltip": "Vilka filtyper ska Kavita genomsöka? Till exempel, 'Arkiv' kommer att inkludera alla cb*, zip, rar, etc. filer.",
         "exclude-patterns-label": "Exkludera Mönster",
-        "kavitaplus-eligible-label": "Kavita+ berättigad",
         "allow-metadata-matching-label": "Tillåt Metadata Matchning",
         "allow-scrobbling-tooltip": "Ska Kavita scrobbla läshändelser, 'vill läsa'-status, betyg och recensioner till konfigurerade leverantörer? Detta kommer endast att ske om servern har en aktiv Kavita+ prenumeration.",
         "include-in-search-label": "Inkludera i Sök",
         "include-in-search-tooltip": "Ska serier och all härledd information (genrer, personer, filer) från biblioteket inkluderas i sökresultaten?",
         "include-in-dashboard-tooltip": "Ska serier från biblioteket inkluderas på instrumentpanelen? Detta påverkar alla flöden, som 'På Hyllan', 'Nyligen Uppdaterad', 'Nyligen Tillagd' eller andra anpassade tillägg.",
-        "folder-watching-label": "Mapp-bevakning",
         "include-in-dashboard-label": "Inkludera i instrumentpanelen",
         "force-scan": "Tvinga Skanning",
-        "help-us-part-3": "för att namnge och organisera din media.",
         "enable-metadata-label": "Aktivera metadata (ComicInfo/Epub/PDF)",
         "enable-metadata-tooltip": "Tillåt Kavita att läsa metadatafiler som åsidosätter filnamnsparsning.",
         "remove-prefix-for-sortname-label": "Ta bort vanliga prefix för sorteringsnamn",
@@ -520,8 +508,7 @@
         "inherit-web-links-label": "Ärv webblänkar från första kapitlet",
         "inherit-web-links-tooltip": "Borde serier ärva webblänkar från sitt första kapitel",
         "default-language-label": "Standardspråk",
-        "default-language-tooltip": "Språk att tilldela serien, om inget av kapitlen har något språk angivet i sina metadata",
-        "files-at-root-warning": "En eller flera mappar innehåller filer i roten. Kavita stöder inte detta."
+        "default-language-tooltip": "Språk att tilldela serien, om inget av kapitlen har något språk angivet i sina metadata"
     },
     "reader-settings": {
         "font-family-label": "{{manage-reading-profiles.font-family-label}}",
@@ -659,13 +646,7 @@
     },
     "manage-media-issues": {
         "filter-label": "{{common.filter}}",
-        "file-header": "Fil",
-        "no-data": "{{common.no-data}}",
-        "clear-alerts": "Rensa Varningar",
-        "description-part-1": "Denna tabell innehåller problem som upptäckts under genomsökning eller läsning av din media. Du kan rensa den när som helst och använda '(Tvinga) Skanna Bibliotek' för att utföra en analys. En lista över vanliga fel och vad de betyder kan hittas på ",
-        "description-part-2": "wiki.",
-        "created-header": "Skapad",
-        "comment-header": "Kommentar"
+        "no-data": "{{common.no-data}}"
     },
     "manage-email-settings": {
         "reset": "{{common.reset}}",
@@ -741,7 +722,6 @@
         "media-warning": "Du måste aktivera mediekonverteringsuppgiften i fliken 'Uppgifter' efter att du har sparat.",
         "change": "Ändra",
         "encode-as-label": "Spara Media Som",
-        "encode-as-warning": "Du kan inte konvertera tillbaka till PNG när du har gått över till WebP/AVIF. Du måste uppdatera omslagsbilderna på dina bibliotek för att regenerera alla omslag. Bokmärken och favicons kan inte konverteras.",
         "encode-as-tooltip": "All media som Kavita hanterar (omslag, bokmärken, favicons) kommer bli omkodad till denna typ.",
         "cover-image-size-tooltip": "Hur stora bör omslagsbilder genereras? Observera: Allt som är större än standard kommer att medföra längre laddningstider på sidan.",
         "bookmark-dir-label": "Bokmärkeskatalog",
@@ -817,7 +797,6 @@
         "reset": "{{common.reset}}",
         "save": "{{common.save}}",
         "library-database-backup-tooltip": "Hur ofta Kavita tar backup av databasen och relaterade filer.",
-        "bust-locale-task-desc": "Rensar Språk Cache. Detta kan fixa problem med stringar som inte dyker upp korrekt efter en uppdatering. Du behöver uppdatera webläsaren.",
         "title": "Återkommande Uppgifter",
         "library-scan-label": "Biblioteksskanning",
         "library-database-backup-label": "Kavita Backup",
@@ -834,7 +813,6 @@
         "convert-media-task": "Konvertera Media till Mål-omkodning",
         "library-scan-tooltip": "Hur ofta Kavita kommer skanna och uppdatera metadata omkring biblioteksfiler.",
         "bust-cache-task-desc": "Rensa Kavita+ Cache - bör bara användas när debugging av dåliga matchningar sker.",
-        "bust-locale-task": "Rensa Språk Cache",
         "convert-media-task-desc": "Kör ett tidskrävande uppdrag som kommer konvertera all Kavita-hanterad media till den valda omkodningen. Dertta är långsamt (speciellt på ARM enheter).",
         "action-header": "Åtgärd",
         "convert-media-task-success": "Konvertering av Media till den valda omkodningen har lagts i kö",
@@ -848,7 +826,6 @@
         "download-logs-task": "Ladda ner Loggar",
         "clean-up-task": "Allmän Rensning",
         "clean-up-want-to-read-task-success": "Vill Läsa har rensats",
-        "bust-locale-task-success": "Språk Cache rensad",
         "clear-reading-cache-task-success": "Cache har rensats",
         "clean-up-task-success": "Rensning färdig",
         "clear-reading-cache-task-desc": "Rensar cachade filer för läsning. Hjälpsamt när du precis har uppdaterat en fil som du läst inom det senaste dygnet.",
@@ -1012,17 +989,7 @@
         "loading-alt": "{{pdf-reader.loading-message}}"
     },
     "events-widget": {
-        "close": "{{common.close}}",
-        "users-online-count": "{{num}} Användare online",
-        "active-events-title": "Aktiva Händelser:",
-        "update-available": "Uppdatering tillgänglig",
         "title-alt": "Aktivitet",
-        "downloading-item": "Laddar ner {{item}}",
-        "dismiss-all": "Avvisa alla",
-        "more-info": "Klicka för mer information",
-        "download-in-queue": "{{num}} nedladdningar i Kö",
-        "no-data": "Här händer inte mycket",
-        "left-to-process": "Återstår att bearbeta: {{leftToProcess}} / {{totalToProcess}}",
         "reading-now": "{{num}} läser nu"
     },
     "shortcuts-modal": {
@@ -1390,8 +1357,7 @@
         "add": "{{common.add}}",
         "filter": "{{common.filter}}",
         "clear": "{{common.clear}}",
-        "smart-filter-title": "{{customize-dashboard-modal.title-smart-filters}}",
-        "no-data": "Alla smarta filter har lagts till på instrumentpanelen, eller så har inga skapats ännu."
+        "smart-filter-title": "{{customize-dashboard-modal.title-smart-filters}}"
     },
     "customize-sidenav-streams": {
         "add": "{{common.add}}",
@@ -1401,9 +1367,7 @@
         "reorder-when-filter-present": "Du kan inte ordna om objekt via drag & släpp medan ett filter används. Använd {{customize-sidenav-streams.order-numbers-label}}",
         "order-numbers-label": "{{reading-list-detail.order-numbers-label}}",
         "bulk-mode-label": "Massläge",
-        "no-data-external-source": "Alla Externa Källor har lagts till i Sido Nav eller så har inga skapats än.",
-        "smart-filters-title": "Smarta FIlter",
-        "no-data": "Alla smarta filter har lagts till på Sido Nav, eller så har inga skapats ännu."
+        "smart-filters-title": "Smarta FIlter"
     },
     "manage-external-sources": {
         "clear": "{{common.clear}}",
@@ -1426,17 +1390,6 @@
         "save": "{{common.save}}",
         "name-label": "Namn",
         "filter-name-unique": "Smart Filternamn måste vara unika"
-    },
-    "edit-external-source-item": {
-        "save": "{{common.save}}",
-        "edit": "{{common.edit}}",
-        "cancel": "{{common.cancel}}",
-        "delete": "{{common.delete}}",
-        "host-label": "Värd",
-        "name-label": "Namn",
-        "api-key-label": "API-Nyckel",
-        "not-unique": "En extern källa finns redan med den här värden. Se till att du inte har några dubbletter",
-        "title": "Ny Extern Källa"
     },
     "stream-pipe": {
         "on-deck": "{{dashboard.on-deck-title}}",
@@ -1570,9 +1523,6 @@
     "dashboard": {
         "recently-added-title": "Nyligen tillagda serier",
         "more-in-genre-title": "Mer inom {{genre}}",
-        "server-settings-link": "Serverinställningar",
-        "no-libraries": "Det finns inga bibliotek skapade än. Skapa några i",
-        "not-granted": "Du har inte fått rättigheter till något bibliotek.",
         "on-deck-title": "På hyllan",
         "recently-updated-title": "Nyligen uppdaterade serier"
     },
@@ -2130,7 +2080,6 @@
         "mark-read": "Markerad som Läst",
         "email-not-sent": "E-postadressen som finns i filen är inte giltig och kan inte användas för att skicka. En länk har sparats i loggarna. Administratören kan tillhandahålla denna länk för att slutföra processen.",
         "account-registration-complete": "Kontoregistrering slutförd",
-        "account-migration-complete": "Kontomigrering slutförd",
         "collection-tag-deleted": "Samlingstagg raderat",
         "reading-list-promoted": "Läslista rekommenderat",
         "confirm-delete-collections": "Är du säker att du vill radera flera samlingar?",
@@ -2329,10 +2278,8 @@
         "even": "Jämna Spridningar"
     },
     "infinite-scroller": {
-        "continuous-reading-next-chapter": "Nästa Kapitel",
         "continuous-reading-prev-chapter-alt": "Skrolla upp för att hoppa till föregående kaptiel",
-        "continuous-reading-prev-chapter": "Föregående Kapitel",
-        "continuous-reading-next-chapter-alt": "Skrolla upp för att hoppa till nästa kapitel"
+        "continuous-reading-prev-chapter": "Föregående Kapitel"
     },
     "filter-comparison-pipe": {
         "is-before": "Är före",
@@ -2420,7 +2367,7 @@
     },
     "manage-oidc-connect": {
         "save": "{{common.save}}",
-        "reset-label": "Återställ ids",
+        "reset-label": "Återställ id:n",
         "reset-tooltip": "Nollställ externa ID:n för alla användare. Detta rensar kopplingen mellan användare i Kavita och din identitetsleverantör",
         "reset-confirm": "Är du säker att du vill återställa externa ids från alla användare?",
         "reset-success": "Externa ID:n är nollställda för alla användare. Autentisera igen för att länka kontona på nytt",
@@ -2552,18 +2499,6 @@
         "client-devices-this-month-header": "Klientenheter denna Månad",
         "client-devices-mobile-vs-pc-header": "Mobil vs PC denna Månad",
         "no-data": "{{common.no-data}}"
-    },
-    "client-device-card": {
-        "auth-type-label": "Autentiseringstyp",
-        "browser-label": "Webbläsare",
-        "platform-label": "{{manage-devices.platform-label}}",
-        "screen-label": "Skärm",
-        "version-label": "App Version",
-        "first-seen-label": "Sågs Först",
-        "last-seen-label": "Sågs Senast",
-        "active": "Aktiv",
-        "save": "{{common.save}}",
-        "local": "Lokal"
     },
     "most-active-users": {
         "title": "Mest Aktiva Läsare",
@@ -2787,7 +2722,6 @@
         "k+-badge": "K+ Prenumerant"
     },
     "profile-review-list": {
-        "no-data": "Inga recensioner eller inga delade recensioner",
         "filter-label": "Filtrera på Serier",
         "clear-rating-alt": "Rensa Betygsfilter"
     },
@@ -3177,5 +3111,18 @@
         "unread": "Oläst",
         "dropped": "Nedlagd",
         "on-hold": "Pausad"
+    },
+    "title": {
+        "reading-list": "Läslistor",
+        "home": "Hem",
+        "bookmarks": "Bokmärken",
+        "collections": "Samlingar",
+        "browse-genres": "Utforska Genrer",
+        "browse-tags": "Utforska Etiketter",
+        "want-to-read": "Vill läsa",
+        "reading-lists": "Läslistor",
+        "settings": "Inställningar",
+        "all-series": "Alla bokserier",
+        "profile": "{{username}}s profil"
     }
 }

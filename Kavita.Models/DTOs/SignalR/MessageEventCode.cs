@@ -11,6 +11,7 @@ public static class MessageEventCode
     public const string ScanReadingFiles = "scan-reading-files";
     public const string ScanGroupingSeries = "scan-grouping-series";
     public const string ScanProcessingSeries = "scan-processing-series";
+    public const string ScanFinishing = "scan-finishing";
 
     #endregion
 
@@ -18,6 +19,7 @@ public static class MessageEventCode
 
     public const string RootFoldersInaccessible = "root-folders-inaccessible";
     public const string RootFoldersEmpty = "root-folders-empty";
+    public const string RootFoldersUnreadable = "root-folders-unreadable";
     public const string UnreadableFolders = "unreadable-folders";
     public const string SeriesCollision = "series-collision";
     public const string FilesOutsideFolder = "files-outside-folder";
@@ -25,8 +27,12 @@ public static class MessageEventCode
     public const string ScanSeriesNotNested = "scan-series-not-nested";
     public const string ScanSeriesNoFiles = "scan-series-no-files";
     public const string ScanSeriesFolderMissing = "scan-series-folder-missing";
+    public const string ScanSeriesFailed = "scan-series-failed";
     public const string ScanNoWork = "scan-no-work";
     public const string DbWriteFailed = "db-write-failed";
+    public const string LibraryScanFailed = "library-scan-failed";
+    public const string SeriesUpdateFailed = "series-update-failed";
+    public const string SeriesRemovalFailed = "series-removal-failed";
 
     #endregion
 
@@ -38,12 +44,29 @@ public static class MessageEventCode
 
     #endregion
 
+    #region Folder Watching
+
+    public const string FolderWatchFallback = "folder-watch-fallback";
+
+    #endregion
+
     #region Tasks
 
     public const string BackupFolderUnwritable = "backup-folder-unwritable";
     public const string BackupExists = "backup-exists";
     public const string CleanupOnHold = "cleanup-on-hold";
     public const string WordCountFailed = "word-count-failed";
+    public const string DebugExportReady = "debug-export-ready";
+    public const string DebugExportFailed = "debug-export-failed";
+    public const string ImageMigrationSummary = "image-migration-summary";
+    public const string MediaConversionSummary = "media-conversion-summary";
+    public const string BookmarkDirectoryMoved = "bookmark-directory-moved";
+
+    #endregion
+
+    #region Kobo
+
+    public const string KepubifyChecked = "kepubify-checked";
 
     #endregion
 }

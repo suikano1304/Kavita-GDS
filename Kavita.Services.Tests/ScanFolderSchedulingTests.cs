@@ -37,8 +37,8 @@ public class ScanFolderSchedulingTests(ITestOutputHelper output) : AbstractDbTes
         await context.SaveChangesAsync();
 
         var scanner = new ScannerHelper(uow, _testOutputHelper).CreateServices();
-        await scanner.ScanFolder(new ScanFolderRequest(requested.FolderPath,
-            includeOriginal ? requested.LowestFolderPath : string.Empty, abort));
+        await scanner.ScanFolder(new ScanFolderRequest(library.Id, requested.FolderPath,
+            includeOriginal ? requested.LowestFolderPath : string.Empty, false, abort));
 
         var jobs = ScanJobQueue.Read().Jobs.Where(job => job.IsWaiting).ToList();
         if (!includeOriginal && abort)
@@ -47,7 +47,8 @@ public class ScanFolderSchedulingTests(ITestOutputHelper output) : AbstractDbTes
             return;
         }
         var job = Assert.Single(jobs);
-        Assert.Equal(includeOriginal ? requested.Id : null, job.Target.SeriesId);
+        // With no files remaining, the upstream scanner reconciles deletions at library scope.
+        Assert.Equal(includeOriginal && abort ? requested.Id : null, job.Target.SeriesId);
         Assert.Equal(library.Id, job.Target.LibraryId);
     }
 

@@ -36,6 +36,7 @@ public class CoverPageCountConcurrencyTests
         var unit = Substitute.For<IUnitOfWork>(); unit.DataContext.Returns(db); unit.HasChanges().Returns(true);
         unit.SeriesRepository.GetFullSeriesForSeriesIdAsync(series.Id, Arg.Any<CancellationToken>()).Returns(series);
         unit.CommitAsync(Arg.Any<CancellationToken>()).Returns(async call => await db.SaveChangesAsync(call.Arg<CancellationToken>()) > 0);
+        unit.SettingsRepository.GetSettingsDtoAsync(Arg.Any<CancellationToken>()).Returns(new ServerSettingDto {EncodeMediaAs = EncodeFormat.WEBP});
         var covers = Substitute.For<IGdsCoverService>();
         async Task<GdsCoverGenerationResult> FinishSlowCover()
         {
@@ -59,11 +60,11 @@ public class CoverPageCountConcurrencyTests
         events.SendMessageAsync(Arg.Any<string>(), Arg.Any<SignalRMessageDto>(), Arg.Any<bool>(), Arg.Any<CancellationToken>()).Returns(Task.CompletedTask);
         var service = new MetadataService(Substitute.For<IServiceScopeFactory>(), unit, Substitute.For<ILogger<MetadataService>>(),
             events, Substitute.For<ICacheHelper>(), Substitute.For<IReadingItemService>(), Substitute.For<IDirectoryService>(),
-            Substitute.For<IImageService>(), covers);
+            Substitute.For<IImageFileService>(), covers, Substitute.For<IMediaErrorService>());
         if (representativeOnly)
-            await service.GenerateRepresentativeCoverForSeries(new ServerSettingDto { EncodeMediaAs = EncodeFormat.WEBP }, library.Id, series.Id);
+            await service.GenerateCoversForSeries(new ServerSettingDto { EncodeMediaAs = EncodeFormat.WEBP }, library.Id, series.Id);
         else
-            await service.GenerateCoversForSeries(series, EncodeFormat.WEBP, CoverImageSize.Default);
+            await service.GenerateCoversForSeries(series);
         db.ChangeTracker.Clear();
         Assert.Equal(480, (await db.MangaFile.SingleAsync()).Pages);
         Assert.Equal(480, (await db.Chapter.SingleAsync()).Pages);

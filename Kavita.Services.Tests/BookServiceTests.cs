@@ -6,9 +6,13 @@ using Kavita.Common.Helpers;
 using Kavita.Models.DTOs.Account;
 using Kavita.Models.Entities.Enums;
 using Kavita.Models.Entities.Enums.User;
+using Kavita.Models.Extensions;
+using Kavita.Models.Images;
+using Kavita.Services.Images;
 using Kavita.Services.Scanner;
 using Microsoft.Extensions.Logging;
 using NSubstitute;
+using VersOne.Epub;
 
 namespace Kavita.Services.Tests;
 
@@ -22,9 +26,7 @@ public class BookServiceTests
     public BookServiceTests()
     {
         var directoryService = new DirectoryService(Substitute.For<ILogger<DirectoryService>>(), new FileSystem());
-        _bookService = new BookService(_logger, directoryService,
-            new ImageService(Substitute.For<ILogger<ImageService>>(), directoryService)
-            , _mediaErrorService, _unitOfWork);
+        _bookService = new BookService(_logger, directoryService, _mediaErrorService, _unitOfWork);
     }
 
     [Fact]
@@ -133,6 +135,17 @@ public class BookServiceTests
     }
 
     [Fact]
+    public void ShouldHaveComicInfo_WithEachCollectionCommaSeparated()
+    {
+        var testDirectory = Path.Join(Directory.GetCurrentDirectory(), "../../../Test Data/BookService");
+        var archive = Path.Join(testDirectory, "Two Collections.epub");
+
+        var comicInfo = _bookService.GetComicInfo(archive, out _);
+        Assert.NotNull(comicInfo);
+        Assert.Equal("Star Wars Legends,New Jedi Order", comicInfo.SeriesGroup);
+    }
+
+    [Fact]
     public void ShouldParseAsVolumeGroup_WithoutSeriesIndex()
     {
         var testDirectory = Path.Join(Directory.GetCurrentDirectory(), "../../../Test Data/BookService");
@@ -171,7 +184,7 @@ public class BookServiceTests
     public void GetCoverImage_Pdf_ProducesValidImage()
     {
         // End-to-end coverage for the NetVips GetPdfPage migration: Docnet renders page 0 to raw
-        // BGRA bytes, GetPdfPage reorders to RGBA and encodes a PNG, then WriteCoverThumbnail
+        // BGRA bytes, GetPdfPage reorders to RGBA and encodes a PNG, then the image pipeline
         // (NetVips) thumbnails it. A malformed intermediate PNG would throw or yield an empty file.
         var testDirectory = Path.Join(Directory.GetCurrentDirectory(), "../../../Test Data/BookService");
         var document = Path.Join(testDirectory, "test.pdf");
@@ -180,7 +193,12 @@ public class BookServiceTests
 
         try
         {
-            var coverFile = _bookService.GetCoverImage(document, "test_pdf_cover", outputDirectory, EncodeFormat.PNG);
+            using var cover = _bookService.OpenCover(document);
+            Assert.NotNull(cover);
+            var coverFile = new ImagePipeline(Substitute.For<ILogger<ImagePipeline>>())
+                .Write(cover.Source, ImageKind.ChapterCover, new ImagePolicy(EncodeFormat.PNG, CoverImageSize.Default),
+                    outputDirectory, "test_pdf_cover" + EncodeFormat.PNG.GetExtension())
+                .FileName;
 
             Assert.False(string.IsNullOrEmpty(coverFile), "Expected a cover image to be produced for the PDF");
 
@@ -265,5 +283,28 @@ public class BookServiceTests
 
         Assert.True(result.IsSuccess);
         Assert.Equal("image/png", result.ContentType);
+    }
+
+    [Theory]
+    [InlineData("images/V02%20TBC.jpg", "images%2FV02%20TBC.jpg")]
+    [InlineData("images/V02 TBC.jpg", "images%2FV02%20TBC.jpg")]
+    [InlineData("images/100% cover.jpg", "images%2F100%25%20cover.jpg")]
+    public void EncodeResourcePath_EncodesPathExactlyOnce(string resourcePath, string expected)
+    {
+        Assert.Equal(expected, BookService.EncodeResourcePath(resourcePath));
+    }
+
+    [Fact]
+    public async Task GracefullyHandleDuplicateSpineEntry()
+    {
+        var testDirectory = Path.Join(Directory.GetCurrentDirectory(), "../../../Test Data/BookService");
+        var bookFilePath = Path.Join(testDirectory, "duplicate-spine-entry.epub");
+
+        var book = await EpubReader.OpenBookAsync(bookFilePath);
+        var pageMapping = await _bookService.CreateKeyToPageMappingAsync(book);
+
+        Assert.Equal(
+            new Dictionary<string, int> { { "text00000.html", 0 } },
+            pageMapping);
     }
 }

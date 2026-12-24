@@ -7,6 +7,7 @@ using System.Threading.Tasks;
 using Kavita.API.Database;
 using Kavita.API.Repositories;
 using Kavita.API.Services;
+using Kavita.API.Services.Metadata;
 using Kavita.API.Services.ReadingLists;
 using Kavita.API.Services.SignalR;
 using Kavita.Common.Extensions;
@@ -22,15 +23,18 @@ using Flurl.Http;
 using Kavita.Common;
 using Kavita.Common.Helpers;
 using Kavita.Models.Entities.Enums.ReadingList;
+using Kavita.Models.Images;
 using Microsoft.Extensions.Logging;
 
 namespace Kavita.Services.ReadingLists;
 
 public class CblImportService(IUnitOfWork unitOfWork, ICblGithubService cblGithubService, IEventHub eventHub,
     IDirectoryService directoryService, IReadingListService readingListService, IUrlValidationService urlValidationService,
-    IImageService imageService, ILogger<CblImportService> logger) : ICblImportService
+    ICoverDbService coverDbService, ICompositeCoverService compositeCoverService,
+    ILogger<CblImportService> logger) : ICblImportService
 {
-    public async Task<CblImportSummaryDto> ValidateList(int userId, string filePath)
+    public async Task<CblImportSummaryDto> ValidateList(int userId, string filePath, ReadingListProvider provider = ReadingListProvider.None,
+        string? repoPath = null, string? downloadUrl = null)
     {
         ParsedCblReadingList cbl;
         try
@@ -65,19 +69,37 @@ public class CblImportService(IUnitOfWork unitOfWork, ICblGithubService cblGithu
         var matchResults = await RunMatchingPipeline(userId, cbl);
         var summary = BuildSummary(cbl, filePath, matchResults);
 
-        var existingList = await unitOfWork.ReadingListRepository
-            .GetReadingListByTitleAsync(cbl.Name, userId);
-
-        // Users may rename the underlying list causing a title lookup to fail, we fall back to lookup with the filename
-        var sourcePathStem = new FileInfo(filePath).Name;
-        existingList ??= await unitOfWork.ReadingListRepository.GetReadingListBySourcePathStemAsync(sourcePathStem, userId);
+        var existingList = await FindExistingList(userId, cbl.Name, filePath, provider, repoPath, downloadUrl, ReadingListIncludes.Items);
 
         summary.IsUpdate = existingList != null;
+        summary.IsPromoted = existingList?.Promoted ?? false;
 
         return summary;
     }
 
-    public async Task<CblImportSummaryDto> UpsertReadingList(int userId, string filePath, CblImportDecisions decisions, bool promote = false)
+    /// <summary>
+    /// Finds the list this CBL updates: by title, or by where it was imported from when the user renamed the list
+    /// </summary>
+    private async Task<ReadingList?> FindExistingList(int userId, string cblName, string filePath, ReadingListProvider provider,
+        string? repoPath, string? downloadUrl, ReadingListIncludes includes)
+    {
+        var repository = unitOfWork.ReadingListRepository;
+
+        if (provider == ReadingListProvider.Url)
+        {
+            // Source first: CBL repo files in different folders share titles, so a title match takes over the other folder's list
+            return await repository.GetRemoteReadingListBySourceAsync(repoPath, downloadUrl, userId, includes)
+                   ?? await repository.GetReadingListByTitleAsync(cblName, userId, includes);
+        }
+
+        var byTitle = await repository.GetReadingListByTitleAsync(cblName, userId, includes);
+        if (byTitle != null || provider != ReadingListProvider.File) return byTitle;
+
+        return await repository.GetReadingListBySourcePathStemAsync(new FileInfo(filePath).Name, userId, provider, includes);
+    }
+
+    public async Task<CblImportSummaryDto> UpsertReadingList(int userId, string filePath, CblImportDecisions decisions, bool promote = false,
+        ReadingListProvider provider = ReadingListProvider.None, string? repoPath = null, string? downloadUrl = null)
     {
         ParsedCblReadingList cbl;
         try
@@ -133,8 +155,8 @@ public class CblImportService(IUnitOfWork unitOfWork, ICblGithubService cblGithu
         }
 
         // Find or create reading list
-        var readingList = await unitOfWork.ReadingListRepository
-            .GetReadingListByTitleAsync(cbl.Name, userId, ReadingListIncludes.Tags | ReadingListIncludes.Items);
+        const ReadingListIncludes includes = ReadingListIncludes.Tags | ReadingListIncludes.Items | ReadingListIncludes.CoverImageFile;
+        var readingList = await FindExistingList(userId, cbl.Name, filePath, provider, repoPath, downloadUrl, includes);
         var isUpdate = readingList != null;
 
         if (readingList == null)
@@ -147,8 +169,6 @@ public class CblImportService(IUnitOfWork unitOfWork, ICblGithubService cblGithu
 
             unitOfWork.ReadingListRepository.Add(readingList);
         }
-
-
 
         // Set metadata from CBL
         await SetMetadataFromParsedCblAsync(cbl, readingList);
@@ -235,12 +255,10 @@ public class CblImportService(IUnitOfWork unitOfWork, ICblGithubService cblGithu
     /// Attempts to set a cover image on the reading list if not already locked/set.
     /// First tries the v2 cover URL, then falls back to merged cover generation.
     /// </summary>
-    /// <remarks>Does not commit changes</remarks>
+    /// <remarks>The cover URL path commits; the merged fallback does not</remarks>
     private async Task GenerateCoverForReadingList(ReadingList readingList, IList<string> coverImageUrls)
     {
-        if (readingList.CoverImageLocked || !string.IsNullOrEmpty(readingList.CoverImage)) return;
-
-        var settings = await unitOfWork.SettingsRepository.GetSettingsDtoAsync();
+        if (readingList.CoverImageLocked || readingList.CoverImageFileId != null) return;
 
         // Try v2 cover URL first
         var coverUrl = coverImageUrls.FirstOrDefault();
@@ -248,21 +266,9 @@ public class CblImportService(IUnitOfWork unitOfWork, ICblGithubService cblGithu
         {
             try
             {
-                await urlValidationService.ValidateUrlAsync(coverUrl);
-                var (width, height) = settings.CoverImageSize.GetDimensions();
-                var fileName = await imageService.CreateThumbnailFromUrl(
-                    coverUrl,
-                    ImageService.GetReadingListFormat(readingList.Id),
-                    settings.EncodeMediaAs,
-                    width,
-                    height);
-
-                if (!string.IsNullOrEmpty(fileName))
-                {
-                    readingList.CoverImage = fileName;
-                    imageService.UpdateColorScape(readingList);
-                    return;
-                }
+                await coverDbService.SetCoverByUrlAsync(readingList, coverUrl,
+                    new CoverWrite(ImageOrigin.Upload, Lock: readingList.CoverImageLocked));
+                if (readingList.CoverImageFile != null) return;
             }
             catch (KavitaException ex)
             {
@@ -277,13 +283,14 @@ public class CblImportService(IUnitOfWork unitOfWork, ICblGithubService cblGithu
         }
 
         // Fallback to merged cover generation
-        await readingListService.GenerateReadingListCoverImage(readingList);
+        await compositeCoverService.CreateIfMissingAsync(ImageKind.ReadingListCover, readingList.Id);
     }
 
     public async Task SyncReadingListAsync(int userId, int readingListId, bool force = false)
     {
         var readingList = await unitOfWork.ReadingListRepository
-            .GetReadingListByIdAsync(readingListId, ReadingListIncludes.Tags | ReadingListIncludes.Items);
+            .GetReadingListByIdAsync(readingListId,
+                ReadingListIncludes.Tags | ReadingListIncludes.Items | ReadingListIncludes.CoverImageFile);
 
         if (readingList is not {CanSync: true} || readingList.AppUserId != userId)
         {

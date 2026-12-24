@@ -34,26 +34,6 @@ using Microsoft.Extensions.Logging;
 
 namespace Kavita.Services.Scanner;
 
-public enum ScanCancelReason
-{
-    /// <summary>
-    /// Don't cancel, everything is good
-    /// </summary>
-    NoCancel = 0,
-    /// <summary>
-    /// A folder is completely empty or missing
-    /// </summary>
-    FolderMount = 1,
-    /// <summary>
-    /// There has been no change to the filesystem since last scan
-    /// </summary>
-    NoChange = 2,
-    /// <summary>
-    /// The underlying folder is missing
-    /// </summary>
-    FolderMissing = 3
-}
-
 /**
  * Responsible for Scanning the disk and importing/updating/deleting files -> DB entities.
  */
@@ -66,11 +46,9 @@ public class ScannerService(
     IDirectoryService directoryService,
     IReadingItemService readingItemService,
     IServiceScopeFactory scopeFactory,
-    IWordCountAnalyzerService wordCountAnalyzerService,
     IMapper mapper)
     : IScannerService
 {
-    public const string Name = "ScannerService";
     private const int Timeout = 60 * 60 * 60; // 2.5 days
     // A retry waits in Scheduled, which IsScannerBusy does not count, so it would run beside a scan started meanwhile
     private const int RetryAttempts = 0;
@@ -130,42 +108,31 @@ public class ScannerService(
 
     private async Task RequestScanForFolder(ScanFolderRequest request)
     {
-        var folder = request.Folder;
-        var series = await FindSeriesForFolder(folder, request.ChangedPath);
+        var series = await FindSeriesForFolder(request.LibraryId, request.Folder, request.ChangedPath, request.AbortOnNoSeriesMatch);
 
         if (series != null)
         {
-            RequestScan(ScanTarget.Series(series.LibraryId, series.Id), folder);
+            // ScanSeries never deletes a series, so a deleted series folder needs a library scan to remove it
+            if (!request.AbortOnNoSeriesMatch && !await AnySeriesFileOnDiskAsync(series.Id))
+            {
+                logger.LogDebug("[ScannerService] Scan folder invoked for {Folder}, none of the files of {SeriesName} exist, requesting a scan of library {LibraryId}",
+                    request.Folder.Sanitize(), series.Name, request.LibraryId);
+                RequestScan(ScanTarget.Library(request.LibraryId), request.Folder);
+                return;
+            }
+
+            RequestScan(ScanTarget.Series(series.LibraryId, series.Id), request.Folder);
             return;
         }
 
-        if (request.AbortOnNoSeriesMatch) return;
-
-
-        // This is basically rework of what's already done in Library Watcher but is needed if invoked via API
-        var parentDirectory = directoryService.GetParentDirectoryName(folder);
-        if (string.IsNullOrEmpty(parentDirectory))
+        if (request.AbortOnNoSeriesMatch)
         {
-            logger.LogWarning("[ScannerService] Scan folder invoked for {Folder} but parent directory is empty. Dropping request", folder);
+            logger.LogDebug("[ScannerService] Scan folder invoked for {Path} but no single series owns it. Dropping request, abortOnNoSeriesMatch is set",
+                request.ChangedPath.Sanitize());
             return;
         }
 
-        var libraries = (await unitOfWork.LibraryRepository.GetLibraryDtosAsync()).ToList();
-        var libraryFolders = libraries.SelectMany(l => l.Folders);
-        var libraryFolder = folder.DeepestContainingFolder(libraryFolders.Select(Parser.NormalizePath));
-
-        if (string.IsNullOrEmpty(libraryFolder))
-        {
-            logger.LogWarning("[ScannerService] Scan folder invoked for {Folder} but no matching library found. Dropping request", folder);
-            return;
-        }
-
-        var library = libraries.Find(l => l.Folders.Select(Parser.NormalizePath).Contains(libraryFolder));
-
-        if (library != null)
-        {
-            RequestScan(ScanTarget.Library(library.Id), folder);
-        }
+        RequestScan(ScanTarget.Library(request.LibraryId), request.Folder);
     }
 
     internal void RequestScan(ScanTarget target, string folder)
@@ -196,11 +163,13 @@ public class ScannerService(
     /// The one series that owns the changed path. Null when there is none, or when several could own it and only a
     /// library scan would pick up a new series beside them
     /// </summary>
-    internal async Task<Series?> FindSeriesForFolder(string folder, string originalPath)
+    /// <param name="seriesOrNothing">The caller drops the request on no match, so the only series whose top folder
+    /// is <paramref name="folder"/> is taken even when a new series beside it would be missed</param>
+    internal async Task<Series?> FindSeriesForFolder(int libraryId, string folder, string originalPath, bool seriesOrNothing = false)
     {
         var path = string.IsNullOrEmpty(originalPath) ? folder : originalPath;
 
-        var byLowestFolder = await unitOfWork.SeriesRepository.GetSeriesThatContainsLowestFolderPathAsync(path, SeriesIncludes.Library);
+        var byLowestFolder = await unitOfWork.SeriesRepository.GetSeriesThatContainsLowestFolderPathAsync(libraryId, path, SeriesIncludes.Library);
         if (byLowestFolder.Count == 1) return byLowestFolder[0];
 
         if (byLowestFolder.Count > 1)
@@ -211,8 +180,8 @@ public class ScannerService(
         }
 
         // Every series under a publisher folder has it as FolderPath, and ScanSeries would drop a new series beside them
-        var byFolder = await unitOfWork.SeriesRepository.GetSeriesByFolderPathAsync(folder, SeriesIncludes.Library);
-        if (byFolder.Count == 1 && string.IsNullOrEmpty(byFolder[0].LowestFolderPath)) return byFolder[0];
+        var byFolder = await unitOfWork.SeriesRepository.GetSeriesByFolderPathAsync(libraryId, folder, SeriesIncludes.Library);
+        if (byFolder.Count == 1 && (seriesOrNothing || string.IsNullOrEmpty(byFolder[0].LowestFolderPath))) return byFolder[0];
 
         if (byFolder.Count > 0)
         {
@@ -223,35 +192,48 @@ public class ScannerService(
     }
 
     /// <summary>
-    /// Scans just an existing Series for changes. If the series doesn't exist, will delete it.
+    /// Scans just an existing Series for changes. Never deletes the series: when none of its files are found it aborts,
+    /// and a library scan or Delete series removes it
     /// </summary>
     /// <param name="seriesId"></param>
-    /// <param name="bypassFolderOptimizationChecks">Not Used. Scan series will always force</param>
+    /// <param name="bypassFolderOptimizationChecks">Forces the walk to read every file, ProcessSeries and word count. Covers always use their stamps.
+    /// The Scan Series button sends true, the folder watcher false</param>
     [Queue(TaskScheduler.ScanQueue)]
     [DisableConcurrentExecution(Timeout)]
     [AutomaticRetry(Attempts = RetryAttempts, OnAttemptsExceeded = AttemptsExceededAction.Delete)]
     public async Task ScanSeries(int seriesId, bool bypassFolderOptimizationChecks = true)
     {
-        var sw = Stopwatch.StartNew();
-
         var series = await unitOfWork.SeriesRepository.GetFullSeriesForSeriesIdAsync(seriesId);
         if (series == null) return; // This can occur when UI deletes a series but doesn't update and user re-requests update
-
-        var settings = await unitOfWork.SettingsRepository.GetMetadataSettingDto();
-        var serverSettings = await unitOfWork.SettingsRepository.GetSettingsDtoAsync();
-
-        var existingChapterIdsToClean = await unitOfWork.SeriesRepository.GetChapterIdsForSeriesAsync(new[] {seriesId});
 
         var library = await unitOfWork.LibraryRepository.GetLibraryForIdAsync(series.LibraryId, LibraryIncludes.Folders | LibraryIncludes.FileTypes | LibraryIncludes.ExcludePatterns);
         if (library == null) return;
 
         var libraryPaths = library.Folders.Select(f => f.Path).ToList();
-        if (await ShouldScanSeries(seriesId, library, libraryPaths) != ScanCancelReason.NoCancel)
+        if (!await ShouldScanSeries(series, library, libraryPaths)) return;
+
+        try
         {
-            BackgroundJob.Enqueue(() => metadataService.GenerateCoversForSeries(serverSettings, series.LibraryId, seriesId, false, false));
-            BackgroundJob.Enqueue(() => wordCountAnalyzerService.ScanSeries(library.Id, seriesId, bypassFolderOptimizationChecks));
-            return;
+            await ScanSeriesFolders(series, library, libraryPaths, bypassFolderOptimizationChecks);
         }
+        catch (Exception ex)
+        {
+            logger.LogError(ex, "[ScannerService] Scan of series {SeriesName} in library {LibraryName} failed", series.Name, library.Name);
+            await eventHub.SendMessageAsync(MessageFactory.Error,
+                MessageFactory.ScanSeriesFailedEvent(library.Id, library.Name, series.Id, series.Name, ex.Message));
+            await eventHub.SendMessageAsync(MessageFactory.NotificationProgress,
+                MessageFactory.LibraryScanEndedEvent(new ScanTally().ToEventBody(library, new ScanIssueSummaryDto(0, 0, []), true), series.Name));
+            throw;
+        }
+    }
+
+    private async Task ScanSeriesFolders(Series series, Library library, List<string> libraryPaths, bool bypassFolderOptimizationChecks)
+    {
+        var seriesId = series.Id;
+        var settings = await unitOfWork.SettingsRepository.GetMetadataSettingDto();
+        var serverSettings = await unitOfWork.SettingsRepository.GetSettingsDtoAsync();
+
+        var existingChapterIdsToClean = await unitOfWork.SeriesRepository.GetChapterIdsForSeriesAsync(new[] {seriesId});
 
         List<string> folderPaths = [];
         if (!string.IsNullOrEmpty(series.LowestFolderPath) && directoryService.Exists(series.LowestFolderPath))
@@ -298,8 +280,15 @@ public class ScannerService(
 
         logger.LogInformation("Beginning file scan on {SeriesName}", series.Name);
         var scanStarted = DateTime.Now;
-        var (scanElapsedTime, parsedSeries, savedIssues, _) = await ScanFiles(library, folderPaths,
-            false, true);
+        var scanStartedUtc = DateTime.UtcNow;
+        var (scanElapsedTime, parsedSeries, savedIssues, unreadableFolders, _, readFolders) = await ScanFiles(library, folderPaths,
+            false, bypassFolderOptimizationChecks, series.Id);
+
+        if (unreadableFolders.Count > 0)
+        {
+            await eventHub.SendMessageAsync(MessageFactory.Error,
+                MessageFactory.UnreadableFoldersEvent(library.Id, library.Name, unreadableFolders));
+        }
 
         logger.LogInformation("[ScannerService] Series file scan for {Series} finished in {Time} milliseconds. Parsed series: {ParsedSeriesCount}",
             series.Name, scanElapsedTime, parsedSeries.Count);
@@ -314,38 +303,27 @@ public class ScannerService(
 
         var tally = new ScanTally();
 
-        // If nothing was found, first validate any of the files still exist. If they don't then we have a deletion and can skip the rest of the logic flow
         if (parsedSeries.Count == 0)
         {
-             var seriesFiles = (await unitOfWork.SeriesRepository.GetFilesForSeriesAsync(series.Id));
-             if (!string.IsNullOrEmpty(series.FolderPath) &&
-                 !seriesFiles.Where(f => f.FilePath.IsInsideFolder(series.FolderPath)).Any(m => File.Exists(m.FilePath)))
-             {
-                 try
-                 {
-                     unitOfWork.SeriesRepository.Remove(series);
-                     await CommitAndSend(1, sw, scanElapsedTime, series);
-                     await eventHub.SendMessageAsync(MessageFactory.SeriesRemoved,
-                         MessageFactory.SeriesRemovedEvent(seriesId, series.LibraryId), false);
-                     tally.SeriesRemoved++;
-                 }
-                 catch (Exception ex)
-                 {
-                     logger.LogCritical(ex, "There was an error during ScanSeries to delete the series as no files could be found. Aborting scan");
-                     await unitOfWork.RollbackAsync();
-                     return;
-                 }
-             }
-             else
-             {
-                 // I think we should just fail and tell user to fix their setup. This is extremely expensive for an edge case
-                 logger.LogCritical("We weren't able to find any files in the series scan, but there should be. Please correct your naming convention or put Series in a dedicated folder. Aborting scan");
-                 await eventHub.SendMessageAsync(MessageFactory.Error,
-                     MessageFactory.ScanSeriesNoFilesEvent(series.LibraryId, series.Id, series.Name));
-                 await unitOfWork.RollbackAsync();
-                 await AssignScanIssuesAsync(library, savedIssues, series.Id);
-                 return;
-             }
+            if (!await AnySeriesFileOnDiskAsync(series.Id))
+            {
+                logger.LogWarning("[ScannerService] Scan of series {SeriesName} aborted, none of its files were found. Delete the series or scan the library to remove it",
+                    series.Name);
+                await eventHub.SendMessageAsync(MessageFactory.Info,
+                    MessageFactory.ScanSeriesFolderMissingEvent(series.LibraryId, series.Id, series.Name));
+            }
+            else
+            {
+                logger.LogCritical("We weren't able to find any files in the series scan, but there should be. Please correct your naming convention or put Series in a dedicated folder. Aborting scan");
+                await eventHub.SendMessageAsync(MessageFactory.Error,
+                    MessageFactory.ScanSeriesNoFilesEvent(series.LibraryId, series.Id, series.Name));
+                await unitOfWork.RollbackAsync();
+                await AssignScanIssuesAsync(library, savedIssues, series.Id);
+            }
+
+            await eventHub.SendMessageAsync(MessageFactory.NotificationProgress,
+                MessageFactory.LibraryScanEndedEvent(tally.ToEventBody(library, new ScanIssueSummaryDto(0, 0, []), true), series.Name));
+            return;
         }
 
         // At this point, parsedSeries will have at least one key then we can perform the update. If it still doesn't, just return and don't do anything
@@ -379,25 +357,31 @@ public class ScannerService(
                 var metadataServiceScoped = scope.ServiceProvider.GetRequiredService<IMetadataService>();
                 var wordCountAnalyzerServiceScoped = scope.ServiceProvider.GetRequiredService<IWordCountAnalyzerService>();
 
-                await metadataServiceScoped.GenerateCoversForSeries(serverSettings, scopedLibrary.Id, result.SeriesId.Value, bypassFolderOptimizationChecks, false);
-                await wordCountAnalyzerServiceScoped.ScanSeries(scopedLibrary.Id, result.SeriesId.Value, bypassFolderOptimizationChecks);
+                await metadataServiceScoped.GenerateCoversForSeries(serverSettings, scopedLibrary.Id, result.SeriesId.Value, false, false);
+                if (ShouldRunWordCountAnalysisAfterScan(library.Type)) await wordCountAnalyzerServiceScoped.ScanSeries(scopedLibrary.Id, result.SeriesId.Value, bypassFolderOptimizationChecks);
             }
 
             seriesLeftToProcess--;
         }
 
+        if (!bypassFolderOptimizationChecks)
+        {
+            await AuditFolderWatchAsync(library.Id, readFolders, scanStartedUtc, false);
+        }
+
         var issues = await ReportScanIssuesAsync(library, savedIssues, series.Id);
+        if (ShouldRunGlobalPostScanCleanup(library.Type)) await metadataService.RemoveAbandonedMetadataKeys();
 
         // Tell UI that this series is done
         await eventHub.SendMessageAsync(MessageFactory.NotificationProgress,
-            MessageFactory.LibraryScanEndedEvent(tally.ToEventBody(library, issues), series.Name));
+            MessageFactory.LibraryScanEndedEvent(tally.ToEventBody(library, issues, true), series.Name));
 
         BackgroundJob.Enqueue(() => cacheService.CleanupChapters(existingChapterIdsToClean));
         if (ShouldRunGlobalPostScanCleanup(library.Type))
         {
             logger.LogInformation("[ScannerService] Starting post-scan cleanup for {SeriesName}", series.Name);
             BackgroundJob.Enqueue<IMetadataService>(service => service.RemoveAbandonedMetadataKeys(CancellationToken.None));
-            BackgroundJob.Enqueue(() => directoryService.ClearDirectory(directoryService.CacheDirectory));
+            BackgroundJob.Enqueue(() => cacheService.CleanupCacheExceptActiveChaptersAsync());
         }
         else
         {
@@ -405,8 +389,6 @@ public class ScannerService(
                 series.Name, seriesId);
         }
 
-        logger.LogInformation("[ScannerService] Post-scan cleanup enqueued for {SeriesName}. Scan series job completed in {ElapsedScanTime} milliseconds",
-            series.Name, sw.ElapsedMilliseconds);
     }
 
     public static bool ShouldRunWordCountAnalysisAfterScan(LibraryType libraryType)
@@ -525,8 +507,8 @@ public class ScannerService(
         return normalizedFileDirectories;
     }
 
-    private static Dictionary<ParsedSeries, IList<ParserInfo>> TrackFoundSeriesAndFiles(IList<ScannedSeriesResult> seenSeries,
-        IList<SeriesNameMatch> existingSeries)
+    internal static Dictionary<ParsedSeries, IList<ParserInfo>> TrackFoundSeriesAndFiles(IList<ScannedSeriesResult> seenSeries,
+        IList<SeriesNameMatch> existingSeries, bool gds)
     {
         var parsedSeries = new Dictionary<ParsedSeries, IList<ParserInfo>>();
 
@@ -541,10 +523,10 @@ public class ScannerService(
         // Processed apart, each group deletes the files the other one read
         var seriesAcrossFolders = seenSeries
             .Where(s => s.ParsedInfos.Count > 0)
-            .Select(s => (Result: s, SeriesId: FindExistingSeriesId(s, existingByName)))
+            .Select(s => (Result: s, SeriesId: FindExistingSeriesId(s, existingByName, gds)))
             .GroupBy(s => s.SeriesId != null
                 ? (s.SeriesId, string.Empty, MangaFormat.Unknown)
-                : ((int?) null, s.Result.ParsedSeries.NormalizedName, s.Result.ParsedSeries.Format),
+                : ((int?) null, s.Result.ParsedSeries.NormalizedName, gds ? MangaFormat.Unknown : s.Result.ParsedSeries.Format),
                 s => s.Result);
 
         foreach (var series in seriesAcrossFolders)
@@ -567,7 +549,7 @@ public class ScannerService(
         return parsedSeries;
     }
 
-    private static int? FindExistingSeriesId(ScannedSeriesResult result, ILookup<string, SeriesNameMatch> existingByName)
+    private static int? FindExistingSeriesId(ScannedSeriesResult result, ILookup<string, SeriesNameMatch> existingByName, bool gds)
     {
         var names = result.ParsedInfos
             .Select(info => info.LocalizedSeries?.ToNormalized())
@@ -577,7 +559,7 @@ public class ScannerService(
 
         var ids = names
             .SelectMany(name => existingByName[name!])
-            .Where(s => s.Format == result.ParsedSeries.Format || s.Format == MangaFormat.Unknown)
+            .Where(s => gds || s.Format == result.ParsedSeries.Format || s.Format == MangaFormat.Unknown)
             .Select(s => s.Id)
             .Distinct()
             .ToList();
@@ -585,29 +567,47 @@ public class ScannerService(
         return ids.Count == 1 ? ids[0] : null;
     }
 
-    private async Task<ScanCancelReason> ShouldScanSeries(int seriesId, Library library, IList<string> libraryPaths)
+    private async Task<bool> ShouldScanSeries(Series series, Library library, IList<string> libraryPaths)
     {
-        var seriesFolderPaths = (await unitOfWork.SeriesRepository.GetFilesForSeriesAsync(seriesId))
+        var seriesFiles = await unitOfWork.SeriesRepository.GetFilesForSeriesAsync(series.Id);
+        var seriesFolderPaths = seriesFiles
             .Select(f => directoryService.FileSystem.FileInfo.New(f.FilePath).Directory?.FullName ?? string.Empty)
             .Where(f => !string.IsNullOrEmpty(f))
             .Distinct()
             .ToList();
 
-        if (!await CheckMounts(library.Id, library.Name, seriesFolderPaths))
+        // CheckMounts would treat an emptied or unreadable series folder as a lost mount and abort the scan
+        if (!await CheckDrivesMounted(library.Id, library.Name, seriesFolderPaths))
         {
-            logger.LogCritical(
-                "Some of the root folders for library are not accessible. Please check that drives are connected and rescan. Scan will be aborted");
-            return ScanCancelReason.FolderMount;
+            logger.LogWarning("[ScannerService] Scan of series {SeriesId} aborted, one of its folders failed the mount check", series.Id);
+            return false;
         }
 
-        if (!await CheckMounts(library.Id, library.Name, libraryPaths))
+        var mounts = await CheckMounts(library.Id, library.Name, libraryPaths);
+        if (!mounts.CanScan)
         {
-            logger.LogCritical(
-                "Some of the root folders for library are not accessible. Please check that drives are connected and rescan. Scan will be aborted");
-            return ScanCancelReason.FolderMount;
+            logger.LogWarning("[ScannerService] Scan of series {SeriesId} aborted, a root folder of {LibraryName} failed the mount check",
+                series.Id, library.Name);
+            return false;
         }
 
-        return ScanCancelReason.NoCancel;
+        // Without this the walk finds no files and the series is deleted as gone
+        if (seriesFiles.Any(f => mounts.MissingRoots.Any(f.FilePath.IsInsideFolder)))
+        {
+            logger.LogWarning("[ScannerService] Scan of series {SeriesName} aborted, its root folder in {LibraryName} was not found",
+                series.Name, library.Name);
+            await eventHub.SendMessageAsync(MessageFactory.Info,
+                MessageFactory.ScanSeriesFolderMissingEvent(library.Id, series.Id, series.Name));
+            return false;
+        }
+
+        return true;
+    }
+
+    private async Task<bool> AnySeriesFileOnDiskAsync(int seriesId)
+    {
+        var seriesFiles = await unitOfWork.SeriesRepository.GetFilesForSeriesAsync(seriesId);
+        return seriesFiles.Any(f => directoryService.FileSystem.File.Exists(f.FilePath));
     }
 
     private static bool IsParsedSeriesMatchForScanSeries(Series series, ParsedSeries parsedSeries,
@@ -655,57 +655,69 @@ public class ScannerService(
         foreach (var key in keysToRemove)
         {
             var fileNames = parsedSeries[key].Select(info => info.Filename).ToList();
-            logger.LogTrace("Removing files {FilePaths} for {SeriesName} as no match was found. {@ParsedSeries}. ",
+            logger.LogDebug("Removing files {FilePaths} for {SeriesName} as no match was found. {@ParsedSeries}. ",
                 fileNames, series.Name, key);
 
             parsedSeries.Remove(key);
         }
     }
 
-    private async Task CommitAndSend(int seriesCount, Stopwatch sw, long scanElapsedTime, Series series)
+    /// <summary>
+    /// False, with an event to the UI, when the drive of any folder is not available (ie disconnected from network)
+    /// </summary>
+    private async Task<bool> CheckDrivesMounted(int libraryId, string libraryName, IList<string> folders)
     {
-        if (unitOfWork.HasChanges())
-        {
-            await unitOfWork.CommitAsync();
-            logger.LogInformation(
-                "Processed files and {SeriesCount} series in {ElapsedScanTime} milliseconds for {SeriesName}",
-                seriesCount, sw.ElapsedMilliseconds + scanElapsedTime, series.Name);
-        }
+        var unmountedFolders = folders.Where(f => !directoryService.IsDriveMounted(f)).ToArray();
+        if (unmountedFolders.Length == 0) return true;
+
+        logger.LogCritical("[ScannerService] Some of the root folders for library ({LibraryName} are not accessible. Please check that drives are connected and rescan. Scan will be aborted", libraryName);
+        await eventHub.SendMessageAsync(MessageFactory.Error,
+            MessageFactory.RootFoldersInaccessibleEvent(libraryId, libraryName, unmountedFolders));
+
+        return false;
     }
 
     /// <summary>
-    /// Ensure that all library folders are mounted. In the case that any are empty or non-existent, emit an event to the UI via EventHub and return false
+    /// Aborts, with an event to the UI, when a root's drive is gone or a root is empty or unreadable.
+    /// A root that no longer exists on a present drive does not abort, it is returned in <see cref="MountCheck.MissingRoots"/>
     /// </summary>
-    /// <param name="libraryId"></param>
-    /// <param name="libraryName"></param>
-    /// <param name="folders"></param>
-    /// <returns></returns>
-    private async Task<bool> CheckMounts(int libraryId, string libraryName, IList<string> folders)
+    private async Task<MountCheck> CheckMounts(int libraryId, string libraryName, IList<string> folders)
     {
-        // Check if any of the folder roots are not available (ie disconnected from network, etc) and fail if any of them are
-        if (folders.Any(f => !directoryService.IsDriveMounted(f)))
+        if (!await CheckDrivesMounted(libraryId, libraryName, folders)) return MountCheck.Abort(ScanOutcome.RootMissing);
+
+        var unreadableFolders = new List<string>();
+        var missingRoots = new List<string>();
+        var anyEmpty = false;
+        foreach (var folder in folders)
         {
-            logger.LogCritical("[ScannerService] Some of the root folders for library ({LibraryName} are not accessible. Please check that drives are connected and rescan. Scan will be aborted", libraryName);
-            var unmountedFolders = folders.Where(f => !directoryService.IsDriveMounted(f)).ToArray();
+            if (!directoryService.Exists(folder))
+            {
+                missingRoots.Add(folder);
+                continue;
+            }
 
-            await eventHub.SendMessageAsync(MessageFactory.Error,
-                MessageFactory.RootFoldersInaccessibleEvent(libraryId, libraryName, unmountedFolders));
-
-            return false;
+            try
+            {
+                anyEmpty |= directoryService.IsDirectoryEmpty(folder);
+            }
+            catch (Exception ex) when (ex is UnauthorizedAccessException or IOException)
+            {
+                logger.LogWarning(ex, "[ScannerService] Could not list {Folder}", folder);
+                unreadableFolders.Add(Parser.NormalizePath(folder));
+            }
         }
 
-        var unreadableFolders = folders.Where(f => !CanList(f)).Select(Parser.NormalizePath).ToList();
         if (unreadableFolders.Count > 0)
         {
             logger.LogError("[ScannerService] Some of the root folders for library {LibraryName} could not be read. Scan has been aborted", libraryName);
             await eventHub.SendMessageAsync(MessageFactory.Error,
-                MessageFactory.UnreadableFoldersEvent(libraryId, libraryName, unreadableFolders));
+                MessageFactory.RootFoldersUnreadableEvent(libraryId, libraryName, unreadableFolders));
 
-            return false;
+            return MountCheck.Abort(ScanOutcome.RootUnreadable);
         }
 
         // For Docker instances check if any of the folder roots are not available (ie disconnected volumes, etc) and fail if any of them are
-        if (folders.Any(directoryService.IsDirectoryEmpty))
+        if (anyEmpty)
         {
             // That way logging and UI informing is all in one place with full context
             logger.LogError("[ScannerService] Some of the root folders for the library are empty. " +
@@ -715,24 +727,26 @@ public class ScannerService(
 
             await eventHub.SendMessageAsync(MessageFactory.Error, MessageFactory.RootFoldersEmptyEvent(libraryId, libraryName));
 
-            return false;
+            return MountCheck.Abort(ScanOutcome.RootEmpty);
         }
 
-        return true;
-    }
+        if (missingRoots.Count == folders.Count && folders.Count > 0)
+        {
+            logger.LogError("[ScannerService] None of the root folders of {LibraryName} were found. Scan has been aborted: {Folders}",
+                libraryName, string.Join(", ", missingRoots));
+            await eventHub.SendMessageAsync(MessageFactory.Error,
+                MessageFactory.RootFoldersInaccessibleEvent(libraryId, libraryName, [.. missingRoots]));
 
-    private bool CanList(string folder)
-    {
-        try
-        {
-            directoryService.IsDirectoryEmpty(folder);
-            return true;
+            return MountCheck.Abort(ScanOutcome.RootMissing);
         }
-        catch (Exception ex) when (ex is UnauthorizedAccessException or IOException)
+
+        if (missingRoots.Count > 0)
         {
-            logger.LogWarning(ex, "[ScannerService] Could not list {Folder}", folder);
-            return false;
+            logger.LogWarning("[ScannerService] Root folders of {LibraryName} were not found, no series will be removed this scan: {Folders}",
+                libraryName, string.Join(", ", missingRoots));
         }
+
+        return new MountCheck(true, missingRoots);
     }
 
     [Queue(TaskScheduler.ScanQueue)]
@@ -741,9 +755,9 @@ public class ScannerService(
     public async Task ScanLibraries(bool forceUpdate = false)
     {
         logger.LogInformation("[ScannerService] Starting Scan of All Libraries, Forced: {Forced}", forceUpdate);
-        foreach (var lib in await unitOfWork.LibraryRepository.GetLibrariesAsync())
+        var libraries = (await unitOfWork.LibraryRepository.GetLibrariesAsync()).ToList();
+        foreach (var lib in libraries)
         {
-            // BUG: This will trigger the first N libraries to scan over and over if there is always an interruption later in the chain
             if (ScanJobQueue.Read().Jobs.HasLibraryScan(lib.Id))
             {
                 // We don't need to send SignalR event as this is a background job that user doesn't need insight into
@@ -751,7 +765,15 @@ public class ScannerService(
                 await Task.Delay(TimeSpan.FromHours(4));
             }
 
-            await ScanLibrary(lib.Id, forceUpdate, true);
+            var isLastLibrary = lib == libraries[^1];
+            try
+            {
+                await ScanLibrary(lib.Id, forceUpdate, endsJob: isLastLibrary);
+            }
+            catch (Exception)
+            {
+                logger.LogInformation("[ScannerService] Moving on to the next library after {LibraryName} failed", lib.Name);
+            }
         }
 
         logger.LogInformation("[ScannerService] Scan of All Libraries Finished");
@@ -765,21 +787,75 @@ public class ScannerService(
     /// </summary>
     /// <param name="libraryId"></param>
     /// <param name="forceUpdate">Defaults to false</param>
-    /// <param name="isSingleScan">Defaults to true. Is this a standalone invocation or is it in a loop?</param>
+    /// <param name="endsJob">No other library is scanned after this, in the same job; sent to the UI on the scan ended event to close widget row.</param>
     [Queue(TaskScheduler.ScanQueue)]
     [DisableConcurrentExecution(Timeout)]
     [AutomaticRetry(Attempts = RetryAttempts, OnAttemptsExceeded = AttemptsExceededAction.Delete)]
-    public async Task ScanLibrary(int libraryId, bool forceUpdate = false, bool isSingleScan = true)
+    public async Task ScanLibrary(int libraryId, bool forceUpdate = false, bool endsJob = true)
     {
         var sw = Stopwatch.StartNew();
         var library = await unitOfWork.LibraryRepository.GetLibraryForIdAsync(libraryId,
             LibraryIncludes.Folders | LibraryIncludes.FileTypes | LibraryIncludes.ExcludePatterns);
+        if (library == null)
+        {
+            logger.LogInformation("[ScannerService] Library {LibraryId} no longer exists, skipping its scan", libraryId);
+            return;
+        }
 
-        var libraryFolderPaths = library!.Folders.Select(fp => fp.Path).ToList();
-        if (!await CheckMounts(library.Id, library.Name, libraryFolderPaths)) return;
+        var savedScanInfo = library.ScanInfo;
+        var libraryFolderPaths = library.Folders.Select(fp => fp.Path).ToList();
+        var mounts = await CheckMounts(library.Id, library.Name, libraryFolderPaths);
+        if (!mounts.CanScan)
+        {
+            var outcome = mounts.AbortOutcome ?? ScanOutcome.Failed;
+            library.ScanInfo = library.ScanInfo.WithOutcome(outcome);
+            await unitOfWork.CommitAsync();
 
+            // No scan-ended event here, an aborted scan must not show a scan summary next to its error
+            await eventHub.SendMessageAsync(MessageFactory.LibraryModified,
+                MessageFactory.LibraryModifiedEvent(library.Id, "scan-aborted"));
+            return;
+        }
 
-        // Validations are done, now we can start actual scan
+        try
+        {
+            var presentRoots = libraryFolderPaths.Except(mounts.MissingRoots).ToList();
+            await ScanLibraryFolders(library, presentRoots, mounts.MissingRoots, forceUpdate, endsJob, sw);
+        }
+        catch (Exception ex)
+        {
+            logger.LogError(ex, "[ScannerService] Scan of {LibraryName} failed", library.Name);
+
+            await SaveFailedOutcome(library, savedScanInfo);
+
+            await eventHub.SendMessageAsync(MessageFactory.Error,
+                MessageFactory.LibraryScanFailedEvent(library.Id, library.Name, ex.Message));
+            await eventHub.SendMessageAsync(MessageFactory.NotificationProgress,
+                MessageFactory.LibraryScanEndedEvent(new ScanTally().ToEventBody(library,
+                    new ScanIssueSummaryDto(0, 0, []), endsJob, ScanOutcome.Failed)));
+            throw;
+        }
+
+        BackgroundJob.Enqueue(() => cacheService.CleanupCacheExceptActiveChaptersAsync());
+    }
+
+    private async Task SaveFailedOutcome(Library library, LibraryScanInfo savedScanInfo)
+    {
+        library.ScanInfo = savedScanInfo.WithOutcome(ScanOutcome.Failed);
+        try
+        {
+            // A failed scan may have left partial changes tracked, this writes with ExecuteAsync
+            await unitOfWork.LibraryRepository.SaveScanInfoAsync(library.Id, library.ScanInfo);
+        }
+        catch (Exception ex)
+        {
+            logger.LogError(ex, "[ScannerService] Could not record the failed scan of {LibraryName}", library.Name);
+        }
+    }
+
+    private async Task ScanLibraryFolders(Library library, List<string> libraryFolderPaths, IReadOnlyList<string> missingRoots,
+        bool forceUpdate, bool endsJob, Stopwatch sw)
+    {
         logger.LogInformation("[ScannerService] Beginning file scan on {LibraryName}", library.Name);
 
         if (!library.EnableMetadata)
@@ -791,29 +867,46 @@ public class ScannerService(
         var shouldUseLibraryScan = !(await unitOfWork.LibraryRepository.DoAnySeriesFoldersMatch(libraryFolderPaths));
         if (!shouldUseLibraryScan)
         {
-            logger.LogError("[ScannerService] Library {LibraryName} consists of one or more Series folders as a library root, using series scan", library.Name);
+            logger.LogDebug("[ScannerService] Library {LibraryName} consists of one or more Series folders as a library root, using series scan", library.Name);
         }
 
 
         logger.LogDebug("[ScannerService] Library {LibraryName} Step 1: Scan & Parse Files", library.Name);
         var scanStarted = DateTime.Now;
-        var (scanElapsedTime, parsedSeries, savedIssues, unreadableFolders) = await ScanFiles(library, libraryFolderPaths,
+        var scanStartedUtc = DateTime.UtcNow;
+        var (scanElapsedTime, parsedSeries, savedIssues, unreadableFolders, scanRun, readFolders) = await ScanFiles(library, libraryFolderPaths,
             shouldUseLibraryScan, forceUpdate);
 
         // We need to remove any keys where there is no actual parser info
         logger.LogDebug("[ScannerService] Library {LibraryName} Step 2: Process and Update Database", library.Name);
-        var tally = await ProcessParsedSeries(forceUpdate, parsedSeries, library, scanElapsedTime, scanStarted);
+        var tally = await ProcessParsedSeries(forceUpdate, parsedSeries, library, missingRoots, scanElapsedTime, scanStarted);
+        tally.MissingRoots = missingRoots;
 
-        UpdateLastScanned(library);
-        unitOfWork.LibraryRepository.Update(library);
+        library.UpdateLastScanned(DateTime.Now);
+        library.UpdateLastModified();
+
+        scanRun = scanRun with { AtUtc = DateTime.UtcNow, DurationMs = sw.ElapsedMilliseconds };
+        library.ScanInfo = forceUpdate
+            ? library.ScanInfo with { Forced = scanRun }
+            : library.ScanInfo with { Normal = scanRun };
+        library.ScanInfo = library.ScanInfo.WithOutcome(ScanOutcome.Completed);
 
         logger.LogDebug("[ScannerService] Library {LibraryName} Step 3: Save Library", library.Name);
         if (await unitOfWork.CommitAsync())
         {
-            logger.LogDebug("[ScannerService] Library {LibraryName} Step 5: Remove Deleted Series", library.Name);
-            tally.SeriesRemoved += await RemoveSeriesNotFound(parsedSeries, library);
+            if (missingRoots.Count == 0)
+            {
+                logger.LogDebug("[ScannerService] Library {LibraryName} Step 5: Remove Deleted Series", library.Name);
+                tally.SeriesRemoved += await RemoveSeriesNotFound(parsedSeries, library);
+            }
 
-            if (!tally.HasChanges)
+            if (!await unitOfWork.LibraryRepository.HasAnySeriesAsync(library.Id))
+            {
+                library.ScanInfo = library.ScanInfo.WithOutcome(ScanOutcome.CompletedEmpty);
+                await unitOfWork.CommitAsync();
+            }
+
+            if (!tally.HasChanges && tally.SeriesFailed == 0)
             {
                 logger.LogInformation(
                     "[ScannerService] Finished library scan of {ParsedSeriesCount} series in {ElapsedScanTime} milliseconds for {LibraryName}. There were no changes",
@@ -823,15 +916,20 @@ public class ScannerService(
             {
                 logger.LogInformation(
                     "[ScannerService] Finished library scan of {TotalFiles} files and {ParsedSeriesCount} series in {ElapsedScanTime} milliseconds for {LibraryName}: " +
-                    "{SeriesAdded} series added, {SeriesRemoved} removed, {ChaptersAdded} chapters added, {ChaptersUpdated} updated, {ChaptersRemoved} removed",
+                    "{SeriesAdded} series added, {SeriesRemoved} removed, {SeriesFailed} failed, {ChaptersAdded} chapters added, {ChaptersUpdated} updated, {ChaptersRemoved} removed",
                     tally.TotalFiles, parsedSeries.Count, sw.ElapsedMilliseconds, library.Name,
-                    tally.SeriesAdded, tally.SeriesRemoved, tally.ChaptersAdded, tally.ChaptersUpdated, tally.ChaptersRemoved);
+                    tally.SeriesAdded, tally.SeriesRemoved, tally.SeriesFailed, tally.ChaptersAdded, tally.ChaptersUpdated, tally.ChaptersRemoved);
             }
         }
         else
         {
             logger.LogCritical(
                 "[ScannerService] There was a critical error that resulted in a failed scan. Please check logs and rescan");
+        }
+
+        if (!forceUpdate)
+        {
+            await AuditFolderWatchAsync(library.Id, readFolders, scanStartedUtc, true);
         }
 
         var issues = await ReportScanIssuesAsync(library, savedIssues);
@@ -842,118 +940,50 @@ public class ScannerService(
                 MessageFactory.UnreadableFoldersEvent(library.Id, library.Name, unreadableFolders));
         }
 
+        if (ShouldRunGlobalPostScanCleanup(library.Type)) await metadataService.RemoveAbandonedMetadataKeys();
         await eventHub.SendMessageAsync(MessageFactory.NotificationProgress,
-            MessageFactory.LibraryScanEndedEvent(tally.ToEventBody(library, issues)));
-        await metadataService.RemoveAbandonedMetadataKeys();
+            MessageFactory.LibraryScanEndedEvent(tally.ToEventBody(library, issues, endsJob,
+                library.ScanInfo.LastOutcome ?? ScanOutcome.Completed)));
 
-        BackgroundJob.Enqueue(() => directoryService.ClearDirectory(directoryService.CacheDirectory));
-        logger.LogInformation("[ScannerService] Scan library job completed for {LibraryName} in {ElapsedScanTime} milliseconds",
-            library.Name, sw.ElapsedMilliseconds);
+        BackgroundJob.Enqueue<ICompositeCoverService>(s => s.CreateMissingCoversAsync(CancellationToken.None));
     }
 
-    private async Task ScanGdsLibraryLowMemory(Library library, IList<string> libraryFolderPaths,
-        bool shouldUseLibraryScan, bool forceFileSystemScan, Stopwatch sw)
+    /// <summary>
+    /// A failed audit is logged and never fails the scan
+    /// </summary>
+    private async Task AuditFolderWatchAsync(int libraryId, IReadOnlySet<string> readFolders, DateTime scanStartedUtc, bool isLibraryScan)
     {
         try
         {
-            var (scanElapsedTime, scannedSeries) = await ScanGdsFiles(library, libraryFolderPaths,
-                shouldUseLibraryScan, forceFileSystemScan);
-            var foundSeriesCount = scannedSeries.Count;
-            var foundSeriesNames = scannedSeries
-                .Select(series => series.ParsedSeries.NormalizedName)
-                .Where(name => !string.IsNullOrEmpty(name))
-                .ToHashSet(StringComparer.Ordinal);
-
-            logger.LogDebug("[ScannerService] Library {LibraryName} Step 2: Process and Update Database", library.Name);
-            var totalFiles = await ProcessGdsSeriesPlan(forceFileSystemScan, scannedSeries, library, scanElapsedTime);
-
-            UpdateLastScanned(library);
-            unitOfWork.LibraryRepository.Update(library);
-
-            logger.LogDebug("[ScannerService] Library {LibraryName} Step 3: Save Library", library.Name);
-            if (await unitOfWork.CommitAsync())
-            {
-                if (totalFiles == 0)
-                {
-                    logger.LogInformation(
-                        "[ScannerService] Finished library scan of {ParsedSeriesCount} series in {ElapsedScanTime} milliseconds for {LibraryName}. There were no changes",
-                        foundSeriesCount, sw.ElapsedMilliseconds, library.Name);
-                }
-                else
-                {
-                    logger.LogInformation(
-                        "[ScannerService] Finished library scan of {TotalFiles} files and {ParsedSeriesCount} series in {ElapsedScanTime} milliseconds for {LibraryName}",
-                        totalFiles, foundSeriesCount, sw.ElapsedMilliseconds, library.Name);
-                }
-
-                logger.LogInformation("[ScannerService] GDS post-scan delete reconciliation starting for {LibraryName}",
-                    library.Name);
-                await RemoveGdsSeriesNotFound(foundSeriesNames, library);
-                logger.LogInformation("[ScannerService] GDS post-scan delete reconciliation finished for {LibraryName}",
-                    library.Name);
-            }
-            else
-            {
-                logger.LogCritical(
-                    "[ScannerService] There was a critical error that resulted in a failed scan. Please check logs and rescan");
-            }
-
-            await eventHub.SendMessageAsync(MessageFactory.NotificationProgress,
-                MessageFactory.LibraryScanProgressEvent(library.Id, library.Name, ProgressEventType.Ended));
-            logger.LogInformation(
-                "[ScannerService] Skipping synchronous abandoned metadata cleanup after GDS scan for {LibraryName}; scheduled cleanup can handle orphaned metadata",
-                library.Name);
-
-            BackgroundJob.Enqueue(() => directoryService.ClearDirectory(directoryService.CacheDirectory));
-            logger.LogInformation("[ScannerService] Scan library job completed for {LibraryName} in {ElapsedScanTime} milliseconds",
-                library.Name, sw.ElapsedMilliseconds);
-        }
-        finally
-        {
-            GdsMetadataParser.ClearCache();
-        }
-    }
-
-    private async Task RemoveGdsSeriesNotFound(ISet<string> seenNormalizedNames, Library library)
-    {
-        try
-        {
-            logger.LogDebug("[ScannerService] Removing GDS series that were not found during the scan");
-
-            var removedSeries = await unitOfWork.SeriesRepository.RemoveGdsSeriesNotInNormalizedNamesAsync(
-                seenNormalizedNames, library.Id);
-            logger.LogDebug("[ScannerService] Found {Count} GDS series to remove: {SeriesList}",
-                removedSeries.Count, string.Join(", ", removedSeries.Select(s => s.Name)));
-
-            await unitOfWork.CommitAsync();
-
-            foreach (var series in removedSeries)
-            {
-                await eventHub.SendMessageAsync(
-                    MessageFactory.SeriesRemoved,
-                    MessageFactory.SeriesRemovedEvent(series.Id, series.LibraryId),
-                    false
-                );
-            }
-
-            logger.LogDebug("[ScannerService] GDS series removal process completed");
+            // Not a constructor dependency: FolderWatchService takes ITaskScheduler, which takes this service
+            using var scope = scopeFactory.CreateScope();
+            await scope.ServiceProvider.GetRequiredService<IFolderWatchService>()
+                .AuditScanAsync(libraryId, readFolders, scanStartedUtc, isLibraryScan);
         }
         catch (Exception ex)
         {
-            logger.LogCritical(ex, "[ScannerService] Error during GDS series cleanup. Please check logs and rescan");
+            logger.LogError(ex, "[ScannerService] Could not check the folder watcher against this scan");
         }
     }
 
-    /// <returns>How many series were removed</returns>
     private async Task<int> RemoveSeriesNotFound(Dictionary<ParsedSeries, IList<ParserInfo>> parsedSeries, Library library)
     {
         try
         {
             logger.LogDebug("[ScannerService] Removing series that were not found during the scan");
 
-            var removedSeries = await unitOfWork.SeriesRepository.RemoveSeriesNotInListAsync(parsedSeries.Keys.ToList(), library.Id);
-            logger.LogDebug("[ScannerService] Found {Count} series to remove: {SeriesList}",
-                removedSeries.Count, string.Join(", ", removedSeries.Select(s => s.Name)));
+            IList<Series> removedSeries = [];
+            var parserInfos = parsedSeries.Keys.ToList();
+            if (parserInfos.Count == 0)
+            {
+                logger.LogWarning("[ScannerService] This scan found no files on disk. Series will not be deleted as a precaution, if this is intentional delete them via the UI.");
+            }
+            else
+            {
+                removedSeries = await unitOfWork.SeriesRepository.RemoveSeriesNotInListAsync(parserInfos, library.Id);
+                logger.LogDebug("[ScannerService] Found {Count} series to remove: {SeriesList}",
+                    removedSeries.Count, string.Join(", ", removedSeries.Select(s => s.Name)));
+            }
 
             // Commit the changes
             await unitOfWork.CommitAsync();
@@ -974,12 +1004,14 @@ public class ScannerService(
         catch (Exception ex)
         {
             logger.LogCritical(ex, "[ScannerService] Error during series cleanup. Please check logs and rescan");
+            await eventHub.SendMessageAsync(MessageFactory.Error,
+                MessageFactory.SeriesRemovalFailedEvent(library.Id, library.Name));
             return 0;
         }
     }
 
     private async Task<ScanTally> ProcessParsedSeries(bool forceUpdate, Dictionary<ParsedSeries, IList<ParserInfo>> parsedSeries, Library library,
-        long scanElapsedTime, DateTime scanStarted)
+        IReadOnlyList<string> missingRoots, long scanElapsedTime, DateTime scanStarted)
     {
         if (library.Type == LibraryType.GDS)
         {
@@ -1002,7 +1034,7 @@ public class ScannerService(
 
             if (series.Key.HasMissingFiles || series.Value.Any(info => !string.IsNullOrEmpty(info.Filename)))
             {
-                toProcess[series.Key] = series.Value.Where(info => !string.IsNullOrEmpty(info.Filename) || !string.IsNullOrEmpty(info.UnchangedFolderPath)).ToList();
+                toProcess[series.Key] = series.Value.Where(info => !string.IsNullOrEmpty(info.Filename) || info.IsPlaceholder).ToList();
             }
         }
 
@@ -1035,7 +1067,7 @@ public class ScannerService(
 
         logger.LogInformation("[ScannerService] Found {SeriesCount} Series that need processing in {Time} ms", toProcess.Count, scanSw.ElapsedMilliseconds + scanElapsedTime);
 
-        var tally = await ProcessParserInfo(settings, toProcess.Values.ToList(), library, forceUpdate, scanStarted);
+        var tally = await ProcessParserInfo(settings, toProcess.Values.ToList(), library, missingRoots, forceUpdate, scanStarted);
 
         logger.LogInformation("[ScannerService] Finished scan in {ScanAndUpdateTime} milliseconds.", scanSw.ElapsedMilliseconds + scanElapsedTime);
 
@@ -1076,14 +1108,14 @@ public class ScannerService(
                 continue;
             }
 
-            var validInfos = parserInfos.Where(info => !string.IsNullOrEmpty(info.Filename)).ToList();
+            var validInfos = parserInfos.Where(info => info.IsPlaceholder || !string.IsNullOrEmpty(info.Filename)).ToList();
             if (validInfos.Count == 0)
             {
                 parsedSeries[seriesKey] = [];
                 continue;
             }
 
-            if (!forceUpdate &&
+            if (!forceUpdate && !seriesKey.HasMissingFiles && !validInfos.Any(i => i.IsPlaceholder) &&
                 gdsFingerprintInfo.TryGetValue(
                     GdsScanFingerprintHelper.BuildKey(seriesKey.NormalizedName, seriesKey.Format),
                     out var existingFingerprint))
@@ -1118,354 +1150,20 @@ public class ScannerService(
         return tally;
     }
 
-    private async Task<int> ProcessGdsSeriesPlan(bool forceUpdate, IList<GdsScannedSeriesResult> scannedSeries,
-        Library library, long scanElapsedTime)
-    {
-        var scanStarted = DateTime.Now;
-        var scanSw = Stopwatch.StartNew();
-        var settings = await unitOfWork.SettingsRepository.GetMetadataSettingDto();
-        var seriesIndexesToProcess = new List<int>();
-        var representativeCoverSeriesIds = new List<int>();
-        var fullCoverSeriesIds = new List<int>();
-        var forceCoverGenerationBySeriesKey = new Dictionary<string, bool>(StringComparer.Ordinal);
-        Dictionary<string, SeriesScanFingerprintInfo> gdsFingerprintInfo = [];
-
-        if (!forceUpdate)
-        {
-            gdsFingerprintInfo = (await unitOfWork.SeriesRepository.GetGdsScanFingerprintInfoAsync(library.Id))
-                .GroupBy(info => GdsScanFingerprintHelper.BuildKey(info.NormalizedName, info.Format))
-                .Where(group => group.Count() == 1)
-                .ToDictionary(
-                    group => group.Key,
-                    group => group.Single());
-        }
-
-        for (var seriesIndex = 0; seriesIndex < scannedSeries.Count; seriesIndex++)
-        {
-            var series = scannedSeries[seriesIndex];
-            if (!series.HasChanged || series.Files.Count == 0)
-            {
-                series.Files = [];
-                continue;
-            }
-
-            if (!forceUpdate &&
-                gdsFingerprintInfo.TryGetValue(
-                    GdsScanFingerprintHelper.BuildKey(series.ParsedSeries.NormalizedName, series.ParsedSeries.Format),
-                    out var existingFingerprint))
-            {
-                var seriesKey = GdsScanFingerprintHelper.BuildKey(series.ParsedSeries.NormalizedName,
-                    series.ParsedSeries.Format);
-                var fingerprintInfos = BuildGdsFingerprintParserInfos(series);
-                var currentFingerprint = GdsScanFingerprintHelper.Calculate(fingerprintInfos);
-                var hasSidecars = GdsScanFingerprintHelper.HasAnySidecars(fingerprintInfos);
-
-                if (existingFingerprint.GdsScanFingerprintVersion == GdsScanFingerprintHelper.FingerprintVersion &&
-                    string.Equals(existingFingerprint.GdsScanFingerprint, currentFingerprint.Fingerprint,
-                        StringComparison.Ordinal))
-                {
-                    if (existingFingerprint.HasMissingNestedCoverImages)
-                    {
-                        fullCoverSeriesIds.Add(existingFingerprint.SeriesId);
-                        logger.LogInformation(
-                            "[ScannerService] GDS series {SeriesName} matched scan fingerprint but has missing volume/chapter covers; scheduling cover completion without DB/scan processing",
-                            series.ParsedSeries.Name);
-                    }
-                    else if (existingFingerprint.NeedsSeriesCoverImage)
-                    {
-                        representativeCoverSeriesIds.Add(existingFingerprint.SeriesId);
-                        logger.LogInformation(
-                            "[ScannerService] GDS series {SeriesName} matched scan fingerprint but has no series cover; scheduling representative cover generation without DB/scan processing",
-                            series.ParsedSeries.Name);
-                    }
-                    else
-                    {
-                        logger.LogDebug("[ScannerService] Skipping unchanged GDS series {SeriesName} by scan fingerprint",
-                            series.ParsedSeries.Name);
-                        series.Files = [];
-                        continue;
-                    }
-
-                    series.Files = [];
-                    continue;
-                }
-
-                if (await TryBackfillUnchangedGdsFingerprint(library, existingFingerprint, fingerprintInfos,
-                        currentFingerprint))
-                {
-                    if (existingFingerprint.HasMissingNestedCoverImages)
-                    {
-                        fullCoverSeriesIds.Add(existingFingerprint.SeriesId);
-                    }
-                    else if (existingFingerprint.NeedsSeriesCoverImage)
-                    {
-                        representativeCoverSeriesIds.Add(existingFingerprint.SeriesId);
-                    }
-
-                    logger.LogInformation(
-                        "[ScannerService] Backfilled GDS scan fingerprint for unchanged existing series {SeriesName}; skipping DB/cover processing",
-                        series.ParsedSeries.Name);
-                    series.Files = [];
-                    continue;
-                }
-
-                forceCoverGenerationBySeriesKey[seriesKey] = hasSidecars;
-            }
-
-            seriesIndexesToProcess.Add(seriesIndex);
-        }
-
-        logger.LogInformation("[ScannerService] Found {SeriesCount} Series that need processing in {Time} ms",
-            seriesIndexesToProcess.Count, scanSw.ElapsedMilliseconds + scanElapsedTime);
-
-        gdsFingerprintInfo.Clear();
-
-        var serverSettings = await unitOfWork.SettingsRepository.GetSettingsDtoAsync();
-
-        foreach (var seriesId in representativeCoverSeriesIds.Distinct())
-        {
-            using var scope = scopeFactory.CreateScope();
-            var scopedMetadataService = scope.ServiceProvider.GetRequiredService<IMetadataService>();
-
-            await scopedMetadataService.GenerateRepresentativeCoverForSeries(serverSettings, library.Id,
-                seriesId, false, false);
-        }
-
-        foreach (var seriesId in fullCoverSeriesIds.Distinct())
-        {
-            using var scope = scopeFactory.CreateScope();
-            var scopedMetadataService = scope.ServiceProvider.GetRequiredService<IMetadataService>();
-
-            await scopedMetadataService.GenerateCoversForSeries(serverSettings, library.Id,
-                seriesId, false, false);
-        }
-
-        var seriesPaths = await unitOfWork.SeriesRepository.GetFolderPathMapAsync(library.Id);
-        var parser = new ParseScannedFiles(logger, directoryService, readingItemService, eventHub);
-        var totalFiles = 0;
-        var processedSeriesCount = 0;
-        var totalSeriesToProcess = seriesIndexesToProcess.Count;
-
-        logger.LogInformation(
-            "[ScannerService] Using low-memory reparsing GDS scan path for {LibraryName}. Series to process: {SeriesCount}",
-            library.Name, totalSeriesToProcess);
-        LogGdsMemoryCheckpoint(library.Name, processedSeriesCount, totalSeriesToProcess);
-
-        foreach (var seriesIndex in seriesIndexesToProcess)
-        {
-            var series = scannedSeries[seriesIndex];
-            IList<ParserInfo> parsedInfos = [];
-            try
-            {
-                parsedInfos = await parser.ParseGdsSeriesFiles(library, series.Files, seriesPaths);
-                if (parsedInfos.Count == 0)
-                {
-                    continue;
-                }
-
-                totalFiles += parsedInfos.Count;
-                var forceCoverGeneration = forceUpdate;
-                var seriesKey = GdsScanFingerprintHelper.BuildKey(series.ParsedSeries.NormalizedName,
-                    series.ParsedSeries.Format);
-                if (forceCoverGenerationBySeriesKey.TryGetValue(seriesKey, out var forceCoversForSeries))
-                {
-                    forceCoverGeneration = forceCoverGeneration || forceCoversForSeries;
-                }
-
-                ProcessSeriesResult processResult;
-                using (var scope = scopeFactory.CreateScope())
-                {
-                    var scopedUnitOfWork = scope.ServiceProvider.GetRequiredService<IUnitOfWork>();
-                    var processSeries = scope.ServiceProvider.GetRequiredService<IProcessSeries>();
-
-                    var scopedLibrary = (await scopedUnitOfWork.LibraryRepository.GetLibraryForIdAsync(library.Id,
-                        LibraryIncludes.Folders | LibraryIncludes.FileTypes | LibraryIncludes.ExcludePatterns))!;
-
-                    processResult = await processSeries.ProcessSeriesAsync(settings, parsedInfos, new ProcessSeriesArgs
-                    {
-                        Library = scopedLibrary,
-                        LeftToProcess = totalSeriesToProcess - processedSeriesCount,
-                        TotalToProcess = totalSeriesToProcess,
-                        ForceUpdate = forceUpdate,
-                        ScanStarted = scanStarted,
-                    });
-                }
-
-                if (processResult.SeriesId != null)
-                {
-                    using var scope = scopeFactory.CreateScope();
-                    var scopedMetadataService = scope.ServiceProvider.GetRequiredService<IMetadataService>();
-
-                    await scopedMetadataService.GenerateCoversForSeries(serverSettings, library.Id,
-                        processResult.SeriesId.Value, forceCoverGeneration, false);
-                }
-            }
-            finally
-            {
-                series.Files = [];
-                parsedInfos = [];
-            }
-
-            processedSeriesCount++;
-            if (processedSeriesCount % 25 == 0)
-            {
-                LogGdsMemoryCheckpoint(library.Name, processedSeriesCount, totalSeriesToProcess);
-            }
-        }
-
-        LogGdsMemoryCheckpoint(library.Name, processedSeriesCount, totalSeriesToProcess);
-
-        logger.LogInformation("[ScannerService] Finished scan in {ScanAndUpdateTime} milliseconds.",
-            scanSw.ElapsedMilliseconds + scanElapsedTime);
-
-        return totalFiles;
-    }
-
-    private static IList<ParserInfo> BuildGdsFingerprintParserInfos(GdsScannedSeriesResult series)
-    {
-        return series.Files.Select(file => new ParserInfo
-        {
-            Series = series.ParsedSeries.Name,
-            Format = Parser.ParseFormat(file.FilePath),
-            FullFilePath = file.FilePath
-        }).ToList();
-    }
-
-    private async Task<bool> TryBackfillUnchangedGdsFingerprint(Library library,
-        SeriesScanFingerprintInfo existingFingerprint, IList<ParserInfo> parserInfos,
-        GdsScanFingerprintState currentFingerprint)
-    {
-        if (existingFingerprint.SeriesId <= 0) return false;
-        if (existingFingerprint.GdsScanFingerprintVersion == GdsScanFingerprintHelper.FingerprintVersion &&
-            !string.IsNullOrWhiteSpace(existingFingerprint.GdsScanFingerprint))
-        {
-            return false;
-        }
-
-        if (GdsScanFingerprintHelper.HasAnySidecars(parserInfos)) return false;
-
-        var dbFiles = await unitOfWork.SeriesRepository.GetFilesForSeriesAsync(existingFingerprint.SeriesId);
-        if (!MangaFilesMatchCurrentFileSystem(dbFiles, parserInfos)) return false;
-
-        var series = await unitOfWork.DataContext.Series
-            .FirstOrDefaultAsync(s => s.Id == existingFingerprint.SeriesId && s.LibraryId == library.Id);
-        if (series == null) return false;
-
-        series.GdsScanFingerprint = currentFingerprint.Fingerprint;
-        series.GdsScanFingerprintVersion = GdsScanFingerprintHelper.FingerprintVersion;
-        series.UpdateLastFolderScanned(DateTime.Now);
-
-        await unitOfWork.CommitAsync();
-        return true;
-    }
-
-    private async Task<bool> GdsSeriesHasNewOrChangedFilePathsOrSizes(int seriesId, IList<ParserInfo> parserInfos)
-    {
-        if (seriesId <= 0) return true;
-
-        var dbFiles = await unitOfWork.SeriesRepository.GetFilesForSeriesAsync(seriesId);
-        if (dbFiles.Count != parserInfos.Count) return true;
-
-        var dbFileMap = dbFiles
-            .GroupBy(file => Parser.NormalizePath(file.FilePath))
-            .Where(group => group.Count() == 1)
-            .ToDictionary(group => group.Key, group => group.Single(), StringComparer.OrdinalIgnoreCase);
-
-        if (dbFileMap.Count != dbFiles.Count) return true;
-
-        foreach (var info in parserInfos)
-        {
-            var normalizedPath = Parser.NormalizePath(info.FullFilePath);
-            if (!dbFileMap.TryGetValue(normalizedPath, out var dbFile)) return true;
-            if (dbFile.Format != info.Format) return true;
-
-            try
-            {
-                var fileInfo = new FileInfo(normalizedPath);
-                if (!fileInfo.Exists || dbFile.Bytes != fileInfo.Length) return true;
-            }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
-            {
-                return true;
-            }
-        }
-
-        return false;
-    }
-
-    private async Task<bool> GdsSeriesHasExistingCover(int seriesId)
-    {
-        if (seriesId <= 0) return false;
-
-        return await unitOfWork.DataContext.Series
-            .AsNoTracking()
-            .Where(series => series.Id == seriesId)
-            .AnyAsync(series => !string.IsNullOrWhiteSpace(series.CoverImage));
-    }
-
-    private static bool MangaFilesMatchCurrentFileSystem(IList<MangaFile> dbFiles, IList<ParserInfo> parserInfos)
-    {
-        if (dbFiles.Count != parserInfos.Count) return false;
-
-        var dbFileMap = dbFiles
-            .GroupBy(file => Parser.NormalizePath(file.FilePath))
-            .Where(group => group.Count() == 1)
-            .ToDictionary(group => group.Key, group => group.Single(), StringComparer.OrdinalIgnoreCase);
-
-        if (dbFileMap.Count != dbFiles.Count) return false;
-
-        foreach (var info in parserInfos)
-        {
-            var normalizedPath = Parser.NormalizePath(info.FullFilePath);
-            if (!dbFileMap.TryGetValue(normalizedPath, out var dbFile)) return false;
-            if (dbFile.Format != info.Format) return false;
-
-            FileInfo fileInfo;
-            try
-            {
-                fileInfo = new FileInfo(normalizedPath);
-                if (!fileInfo.Exists) return false;
-            }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
-            {
-                return false;
-            }
-
-            if (dbFile.Bytes != fileInfo.Length) return false;
-            if (!IsSameFileTime(dbFile.LastModifiedUtc, fileInfo.LastWriteTimeUtc)) return false;
-            if (!IsSameFileTime(dbFile.FileCreatedUtc, fileInfo.CreationTimeUtc)) return false;
-        }
-
-        return true;
-    }
-
-    private static bool IsSameFileTime(DateTime left, DateTime right)
-    {
-        if (left == DateTime.MinValue || right == DateTime.MinValue) return false;
-        return Math.Abs((left.ToUniversalTime() - right.ToUniversalTime()).TotalSeconds) <= 2;
-    }
-
-    /// <summary>
-    /// Runs metadata updates (database heavy) and extra tasks (I/O heavy) in parallel
-    /// </summary>
-    /// <param name="settings"></param>
-    /// <param name="toProcess"></param>
-    /// <param name="library"></param>
-    /// <param name="forceUpdate"></param>
-    /// <param name="scanStarted"></param>
     private async Task<ScanTally> ProcessParserInfo(MetadataSettingsDto settings, IList<IList<ParserInfo>> toProcess, Library library,
-        bool forceUpdate, DateTime scanStarted)
+        IReadOnlyList<string> missingRoots, bool forceUpdate, DateTime scanStarted)
     {
         if (library.Type == LibraryType.GDS)
         {
             return await ProcessParserInfoSequential(settings, toProcess, library, forceUpdate, scanStarted);
         }
 
-        var channel = Channel.CreateUnbounded<int>();
+        var channel = Channel.CreateUnbounded<FinishingWork>();
+        var finishing = new ScanFinishingTally();
 
         var serverSettings = await unitOfWork.SettingsRepository.GetSettingsDtoAsync();
 
-        var dbTask = Task.Run(async () => await DbMetadataTask(channel, settings, toProcess, library.Id, library.Name, forceUpdate, scanStarted));
+        var dbTask = Task.Run(async () => await DbMetadataTask(channel, finishing, settings, toProcess, library.Id, library.Name, missingRoots, forceUpdate, scanStarted));
 
         var amountOfProcessors = Environment.ProcessorCount;
         var usingCount = Math.Max(1, amountOfProcessors / 2);
@@ -1475,7 +1173,7 @@ public class ScannerService(
         IList<Task<long>> tasks = [];
         for (var i = 0; i < usingCount; i++)
         {
-            tasks.Add(Task.Run(async () => await ExtraWorkTask(channel, serverSettings, library.Id, forceUpdate)));
+            tasks.Add(Task.Run(async () => await ExtraWorkTask(channel, finishing, serverSettings, library.Id, library.Name, forceUpdate)));
         }
 
         await Task.WhenAll(tasks.Append<Task>(dbTask));
@@ -1592,9 +1290,9 @@ public class ScannerService(
                     continue;
                 }
 
-                pSeries = parserInfos.Any(info => string.IsNullOrEmpty(info.Filename))
-                    ? parserInfos.Where(info => !string.IsNullOrEmpty(info.Filename)).ToList()
-                    : parserInfos;
+                // Unchanged siblings are represented by placeholders. Dropping them
+                // makes ProcessSeries remove books it did not read on this pass.
+                pSeries = parserInfos;
                 if (pSeries.Count == 0)
                 {
                     continue;
@@ -1686,40 +1384,66 @@ public class ScannerService(
     /// <summary>
     /// A thread handling cover generation and word count. Completes when the channel completes
     /// </summary>
-    /// <param name="channel"></param>
-    /// <param name="serverSettings"></param>
-    /// <param name="libraryId"></param>
-    /// <param name="forceUpdate"></param>
-    /// <returns></returns>
-    private async Task<long> ExtraWorkTask(Channel<int> channel, ServerSettingDto serverSettings, int libraryId, bool forceUpdate)
+    private async Task<long> ExtraWorkTask(Channel<FinishingWork> channel, ScanFinishingTally finishing, ServerSettingDto serverSettings,
+        int libraryId, string libraryName, bool forceUpdate)
     {
         var sw = Stopwatch.StartNew();
 
-        await foreach (var seriesId in channel.Reader.ReadAllAsync())
+        await foreach (var work in channel.Reader.ReadAllAsync())
         {
             using var scope = scopeFactory.CreateScope();
             var metadataServiceScoped = scope.ServiceProvider.GetRequiredService<IMetadataService>();
             var wordCountAnalyzerServiceScoped = scope.ServiceProvider.GetRequiredService<IWordCountAnalyzerService>();
 
-            await metadataServiceScoped.GenerateCoversForSeries(serverSettings, libraryId, seriesId, false, false);
-            await wordCountAnalyzerServiceScoped.ScanSeries(libraryId, seriesId, forceUpdate);
+            try
+            {
+                try
+                {
+                    await metadataServiceScoped.GenerateCoversForSeries(serverSettings, libraryId, work.SeriesId, false, false);
+                    await wordCountAnalyzerServiceScoped.ScanSeries(libraryId, work.SeriesId, forceUpdate);
+                }
+                catch (Exception ex)
+                {
+                    logger.LogError(ex, "[ScannerService] There was an issue generating covers or counting words for series {SeriesId} in {LibraryName}. Retry the task from the UI.", work.SeriesId, libraryName);
+                }
+            }
+            finally
+            {
+                finishing.Finish(work);
+            }
+
+            // Finishing frames share the ScanProgress step with processing, so they wait until processing is done
+            if (finishing.ProcessingDone)
+            {
+                await SendFinishingProgressAsync(finishing, libraryId, libraryName);
+            }
         }
 
         return sw.ElapsedMilliseconds;
     }
 
+    private async Task SendFinishingProgressAsync(ScanFinishingTally finishing, int libraryId, string libraryName)
+    {
+        // Without the gate two threads can send their counts out of order, and the row's "x of y" steps back
+        await finishing.SendGate.WaitAsync();
+        try
+        {
+            var snapshot = finishing.Snapshot();
+            await eventHub.SendMessageAsync(MessageFactory.NotificationProgress,
+                MessageFactory.LibraryScanFinishingEvent(libraryId, libraryName, snapshot.SeriesFinished, snapshot.SeriesQueued, snapshot.Progress));
+        }
+        finally
+        {
+            finishing.SendGate.Release();
+        }
+    }
+
     /// <summary>
     /// Processes all founds series sequentially, and writes the seriesIds to the channel afterwards
     /// </summary>
-    /// <param name="channel"></param>
-    /// <param name="settings"></param>
-    /// <param name="toProcess"></param>
-    /// <param name="libraryId"></param>
-    /// <param name="libraryName"></param>
-    /// <param name="forceUpdate"></param>
-    /// <param name="scanStarted"></param>
-    private async Task<ScanTally> DbMetadataTask(Channel<int> channel, MetadataSettingsDto settings,
-        IList<IList<ParserInfo>> toProcess, int libraryId, string libraryName, bool forceUpdate, DateTime scanStarted)
+    private async Task<ScanTally> DbMetadataTask(Channel<FinishingWork> channel, ScanFinishingTally finishing, MetadataSettingsDto settings,
+        IList<IList<ParserInfo>> toProcess, int libraryId, string libraryName, IReadOnlyList<string> missingRoots, bool forceUpdate,
+        DateTime scanStarted)
     {
         var tally = new ScanTally();
         var seriesLeftToProcess = toProcess.Count;
@@ -1731,14 +1455,14 @@ public class ScannerService(
             foreach (var pSeries in toProcess)
             {
                 // Placeholders for skipped folders aren't files
-                tally.TotalFiles += pSeries.Count(info => string.IsNullOrEmpty(info.UnchangedFolderPath));
+                tally.TotalFiles += pSeries.Count(info => !info.IsPlaceholder);
 
                 using var scope = scopeFactory.CreateScope();
-                var unitOfWork = scope.ServiceProvider.GetRequiredService<IUnitOfWork>();
+                var scopedUnitOfWork = scope.ServiceProvider.GetRequiredService<IUnitOfWork>();
                 var processSeries = scope.ServiceProvider.GetRequiredService<IProcessSeries>();
 
                 // Library needs to be returned from the used UnitOfWork
-                var library = (await unitOfWork.LibraryRepository.GetLibraryForIdAsync(libraryId,
+                var library = (await scopedUnitOfWork.LibraryRepository.GetLibraryForIdAsync(libraryId,
                     LibraryIncludes.Folders | LibraryIncludes.FileTypes | LibraryIncludes.ExcludePatterns))!;
 
                 var result = await processSeries.ProcessSeriesAsync(settings, pSeries, new ProcessSeriesArgs
@@ -1748,12 +1472,15 @@ public class ScannerService(
                     TotalToProcess = totalSeriesToProcess,
                     ForceUpdate = forceUpdate,
                     ScanStarted = scanStarted,
+                    MissingRoots = missingRoots,
                 });
                 tally.Add(result);
 
                 if (result.SeriesId != null)
                 {
-                    await channel.Writer.WriteAsync(result.SeriesId.Value);
+                    var work = new FinishingWork(result.SeriesId.Value, Math.Max(1, result.Pages));
+                    finishing.Queue(work);
+                    await channel.Writer.WriteAsync(work);
                 }
 
                 seriesLeftToProcess--;
@@ -1771,48 +1498,78 @@ public class ScannerService(
                 MessageFactory.LibraryScanProgressEvent(libraryId, libraryName, ProgressEventType.Updated, string.Empty, 0, totalSeriesToProcess));
         }
 
+        finishing.ProcessingDone = true;
+        if (finishing.HasWork)
+        {
+            // Covers the series finished before the flag was set, and a scan whose finishing all ended first
+            await SendFinishingProgressAsync(finishing, libraryId, libraryName);
+        }
+
         logger.LogDebug("[ScannerService] Finished writing metadata for {Count} series in {Elapsed}ms", toProcess.Count, sw.ElapsedMilliseconds);
 
         return tally;
     }
 
-    private static void UpdateLastScanned(Library library)
-    {
-        var time = DateTime.Now;
-        foreach (var folderPath in library.Folders)
-        {
-            folderPath.UpdateLastScanned(time);
-        }
-
-        library.UpdateLastScanned(time);
-    }
-
-    /// <returns>How long the walk took, the parsed series, and the issues saved</returns>
-    private async Task<ScanFilesResult> ScanFiles(Library library, IList<string> dirs, bool isLibraryScan, bool forceChecks = false)
+    /// <param name="seriesId">Loads only this series' known files, for a series scan</param>
+    /// <returns>How long the walk took, the parsed series, the issues saved, and the counts and step times for <see cref="Library.ScanInfo"/></returns>
+    private async Task<ScanFilesResult> ScanFiles(Library library, IList<string> dirs, bool isLibraryScan, bool forceChecks = false,
+        int? seriesId = null)
     {
         var scanner = new ParseScannedFiles(logger, directoryService, readingItemService, eventHub);
         var scanWatch = Stopwatch.StartNew();
+        var stepWatch = Stopwatch.StartNew();
 
-        var folderMap = await unitOfWork.SeriesRepository.GetFolderPathMapAsync(library.Id);
+        var known = new KnownSeriesFolders(await unitOfWork.SeriesRepository.GetFolderPathMapAsync(library.Id, seriesId), forceChecks);
+        var folderMapMs = stepWatch.ElapsedMilliseconds;
+
+        stepWatch.Restart();
         var problemFiles = await unitOfWork.MediaErrorRepository.GetFailedFilesAsync(library.Id);
+        var failedFilesMs = stepWatch.ElapsedMilliseconds;
 
+        stepWatch.Restart();
         var processedSeries = await scanner.ScanLibrariesForSeries(library, dirs,
-            isLibraryScan, folderMap, forceChecks,
-            problemFiles);
+            isLibraryScan, known, problemFiles);
+        var scanAndParseMs = stepWatch.ElapsedMilliseconds;
 
+        stepWatch.Restart();
         // This is the one time backfill we must do in v0.9.2 to ensure all files have FileLastWriteTime which is critical to the new Change Detection work
         await unitOfWork.MangaFileRepository.SetFileLastWriteTimesAsync(scanner.WriteTimesToBackfill);
+        var backfillMs = stepWatch.ElapsedMilliseconds;
 
+        stepWatch.Restart();
         var savedIssues = await SaveScanIssuesAsync(library, scanner);
         await RemoveChangedProducerErrorsAsync(library, scanner);
         await RemoveErrorsForGoneFilesAsync(library, dirs, scanner);
+        var issuesMs = stepWatch.ElapsedMilliseconds;
 
         var scanElapsedTime = scanWatch.ElapsedMilliseconds;
 
+        stepWatch.Restart();
         var parsedSeries = TrackFoundSeriesAndFiles(processedSeries,
-            await unitOfWork.SeriesRepository.GetSeriesNameMatchesAsync(library.Id));
+            await unitOfWork.SeriesRepository.GetSeriesNameMatchesAsync(library.Id), library.Type == LibraryType.GDS);
+        var nameMatchesMs = stepWatch.ElapsedMilliseconds;
 
-        return new ScanFilesResult(scanElapsedTime, parsedSeries, savedIssues, scanner.UnreadableFolders);
+        var listMs = (long) scanner.ListTime.TotalMilliseconds;
+        var walkMs = (long) scanner.WalkTime.TotalMilliseconds;
+        var parseMs = (long) scanner.ParseTime.TotalMilliseconds;
+        var groupMs = (long) scanner.GroupTime.TotalMilliseconds;
+        logger.LogDebug("[ScannerService] Step 1 for {LibraryName}: folder map {FolderMapMs} ms ({FolderCount} folders), failed files {FailedFilesMs} ms, " +
+                        "list {ListMs} ms, walk {WalkMs} ms, parse {ParseMs} ms ({FilesParsed} files, {FilesKept} kept), group {GroupMs} ms, other {OtherMs} ms, " +
+                        "backfill {BackfillMs} ms, issues {IssuesMs} ms, name matches {NameMatchesMs} ms",
+            library.Name, folderMapMs, known.FolderCount, failedFilesMs,
+            listMs, walkMs, parseMs, scanner.ParsedFileCount, scanner.KeptFileCount, groupMs, scanAndParseMs - listMs - walkMs - parseMs - groupMs,
+            backfillMs, issuesMs, nameMatchesMs);
+
+        var scanRun = new LibraryScanInfo.ScanRun
+        {
+            WalkedFolderCount = scanner.WalkedFolderCount,
+            FilesParsed = scanner.ParsedFileCount,
+            ListMs = listMs,
+            WalkMs = walkMs,
+            ParseMs = parseMs
+        };
+
+        return new ScanFilesResult(scanElapsedTime, parsedSeries, savedIssues, scanner.UnreadableFolders, scanRun, scanner.ReadFolders);
     }
 
     /// <summary>
@@ -1921,10 +1678,12 @@ public class ScannerService(
         public int TotalFiles { get; set; }
         public int SeriesAdded { get; private set; }
         public int SeriesRemoved { get; set; }
+        public int SeriesFailed { get; private set; }
         public int ChaptersAdded { get; private set; }
         public int ChaptersUpdated { get; private set; }
         public int ChaptersRemoved { get; private set; }
         public bool HasChanges => SeriesAdded + SeriesRemoved + ChaptersAdded + ChaptersUpdated + ChaptersRemoved > 0;
+        public IReadOnlyList<string> MissingRoots { get; set; } = [];
 
         public void Add(ProcessSeriesResult result)
         {
@@ -1932,18 +1691,25 @@ public class ScannerService(
             {
                 SeriesAdded++;
             }
+            if (result.Failed)
+            {
+                SeriesFailed++;
+            }
             ChaptersAdded += result.ChaptersAdded;
             ChaptersUpdated += result.ChaptersUpdated;
             ChaptersRemoved += result.ChaptersRemoved;
         }
 
-        public LibraryScanEndedEventBodyDto ToEventBody(Library library, ScanIssueSummaryDto issues) =>
-            new(library.Id, library.Name, SeriesAdded, SeriesRemoved, ChaptersAdded, ChaptersUpdated, ChaptersRemoved,
-                issues.Count, issues.NewCount, issues.Issues);
+        public LibraryScanEndedEventBodyDto ToEventBody(Library library, ScanIssueSummaryDto issues, bool endsJob,
+            ScanOutcome outcome = ScanOutcome.Completed) =>
+            new(library.Id, library.Name, SeriesAdded, SeriesRemoved, SeriesFailed, ChaptersAdded, ChaptersUpdated, ChaptersRemoved,
+                issues.Count, issues.NewCount, issues.Issues, endsJob, MissingRoots, outcome);
     }
 
+    /// <param name="ScanRun">Counts and step times; its time and duration are set when the library scan saves</param>
+    /// <param name="ReadFolders">Folders listed because they changed, which the folder watcher is audited against</param>
     private sealed record ScanFilesResult(long ElapsedMs, Dictionary<ParsedSeries, IList<ParserInfo>> ParsedSeries, SavedScanIssues SavedIssues,
-        IReadOnlyList<string> UnreadableFolders);
+        IReadOnlyList<string> UnreadableFolders, LibraryScanInfo.ScanRun ScanRun, IReadOnlySet<string> ReadFolders);
 
     private sealed record SavedScanIssues(int NewCount, IList<string> Paths, IReadOnlyDictionary<string, IList<string>> FilesByFolder);
 
@@ -1981,23 +1747,6 @@ public class ScannerService(
             summary.Count, library.Name, paths, more);
     }
 
-    private async Task<Tuple<long, IList<GdsScannedSeriesResult>>> ScanGdsFiles(Library library, IList<string> dirs,
-        bool isLibraryScan, bool forceChecks = false)
-    {
-        var scanner = new ParseScannedFiles(logger, directoryService, readingItemService, eventHub);
-        var scanWatch = Stopwatch.StartNew();
-
-        logger.LogInformation("[ScannerService] Lightweight GDS ScanFiles starting for {LibraryName}. Roots: {RootCount}; LibraryScan: {IsLibraryScan}; Force: {ForceChecks}",
-            library.Name, dirs.Count, isLibraryScan, forceChecks);
-        var processedSeries = await scanner.ScanGdsLibrariesForSeriesPlan(library, dirs,
-            isLibraryScan, await unitOfWork.SeriesRepository.GetFolderPathMapAsync(library.Id), forceChecks);
-
-        var scanElapsedTime = scanWatch.ElapsedMilliseconds;
-        logger.LogInformation("[ScannerService] Lightweight GDS ScanFiles finished for {LibraryName}. Roots: {RootCount}; Parsed series: {ParsedSeriesCount}; Elapsed: {Elapsed} ms",
-            library.Name, dirs.Count, processedSeries.Count, scanElapsedTime);
-
-        return Tuple.Create<long, IList<GdsScannedSeriesResult>>(scanElapsedTime, processedSeries);
-    }
 
     /// <summary>
     /// Given a list of all Genres, generates new Genre entries for any that do not exist.
@@ -2062,6 +1811,57 @@ public class ScannerService(
         catch (Exception ex)
         {
             logger.LogError(ex, "[ScannerService] There was an unknown issue when pre-saving all Tags");
+        }
+    }
+
+    /// <param name="MissingRoots">Roots on a present drive whose folder no longer exists, as stored</param>
+    /// <param name="AbortOutcome">Why the scan cannot go ahead, null when it can</param>
+    private sealed record MountCheck(bool CanScan, IReadOnlyList<string> MissingRoots, ScanOutcome? AbortOutcome = null)
+    {
+        public static MountCheck Abort(ScanOutcome outcome) => new(false, [], outcome);
+    }
+
+    /// <param name="Pages">At least 1, so a series with no pages still moves the bar</param>
+    private readonly record struct FinishingWork(int SeriesId, int Pages);
+
+    private readonly record struct FinishingSnapshot(int SeriesQueued, int SeriesFinished, float Progress);
+
+    private sealed class ScanFinishingTally
+    {
+        private int _seriesQueued;
+        private int _seriesFinished;
+        private long _pagesQueued;
+        private long _pagesFinished;
+        private volatile bool _processingDone;
+
+        public SemaphoreSlim SendGate { get; } = new(1, 1);
+
+        public bool ProcessingDone
+        {
+            get => _processingDone;
+            set => _processingDone = value;
+        }
+
+        public bool HasWork => Volatile.Read(ref _seriesQueued) > 0;
+
+        public void Queue(FinishingWork work)
+        {
+            Interlocked.Increment(ref _seriesQueued);
+            Interlocked.Add(ref _pagesQueued, work.Pages);
+        }
+
+        public void Finish(FinishingWork work)
+        {
+            Interlocked.Increment(ref _seriesFinished);
+            Interlocked.Add(ref _pagesFinished, work.Pages);
+        }
+
+        public FinishingSnapshot Snapshot()
+        {
+            var pagesQueued = Interlocked.Read(ref _pagesQueued);
+            var pagesFinished = Interlocked.Read(ref _pagesFinished);
+            var progress = pagesQueued == 0 ? 0f : Math.Min(1f, pagesFinished / (float) pagesQueued);
+            return new FinishingSnapshot(Volatile.Read(ref _seriesQueued), Volatile.Read(ref _seriesFinished), progress);
         }
     }
 }

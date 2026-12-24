@@ -8,9 +8,6 @@
         "oidc": "OpenID Connect"
     },
     "dashboard": {
-        "no-libraries": "Momentálne nie sú vytvorené žiadne knižnice. Vytvorte nejaké v",
-        "server-settings-link": "Nastavenia servera",
-        "not-granted": "Nemáte prístup do žiadnej z knižníc.",
         "on-deck-title": "Pokračovať v čítaní",
         "recently-updated-title": "Naposledy aktualizované Série",
         "recently-added-title": "Novo pridané série",
@@ -291,7 +288,6 @@
         "type-header": "Typ",
         "name-header": "Meno",
         "cancel": "{{common.cancel}}",
-        "share": "Zdieľať",
         "help": "{{common.help}}"
     },
     "library-access-modal": {
@@ -661,15 +657,8 @@
         "library-name-unique": "Názov knižnice musí byť jedinečný",
         "last-scanned-label": "Naposledy skenované:",
         "type-label": "Typ",
-        "kavitaplus-eligible-tooltip": "Podporuje funkcie metadát Kavita+ a/alebo Scrobbling",
         "folder-description": "Pridajte priečinky do svojej knižnice",
         "browse": "Prehľadávať priečinky médií",
-        "help-us-part-2": "náš sprievodca",
-        "help-us-part-3": "na pomenovanie a usporiadanie vašich médií.",
-        "naming-conventions-part-1": "Kavita má ",
-        "naming-conventions-part-2": "požiadavky na priečinok.",
-        "naming-conventions-part-3": "Skontrolujte tento odkaz, aby ste sa uistili, že postupujete podľa pokynov, inak sa súbory pri kontrole nemusia zobraziť.",
-        "cover-description": "Ikony obrázkov vlastnej knižnice sú voliteľné",
         "cover-description-extra": "Obrázok knižnice by nemal byť veľký. Zamerajte sa na malý súbor s veľkosťou 32 x 32 pixelov. Kavita nevykonáva overenie veľkosti.",
         "manage-collection-label": "Spravovať Zbierky",
         "manage-collection-tooltip": "Mala by Kavita vytvoriť kolekcie zo značiek SeriesGroup, ktoré sa nachádzajú v súboroch ComicInfo.xml/opf",
@@ -677,8 +666,6 @@
         "manage-reading-list-tooltip": "Mala by Kavita vytvoriť zoznamy na čítanie zo značiek StoryArc/StoryArcNumber a AlternativeSeries/AlternativeCount nájdených v súboroch ComicInfo.xml/opf",
         "allow-scrobbling-label": "Povoliť Scrobbling",
         "allow-scrobbling-tooltip": "Mala by Kavita scrobblovať čítanie udalostí, čítať stav, hodnotenia a recenzie na konfigurovaných poskytovateľov. K tomu dôjde len vtedy, ak má server aktívne predplatné Kavita+.",
-        "folder-watching-label": "Sledovanie Priečinka",
-        "folder-watching-tooltip": "Prepísať sledovanie priečinka servera pre túto knižnicu. Ak je vypnutá, sledovanie priečinkov sa nespustí v priečinkoch, ktoré táto knižnica obsahuje. Ak knižnice zdieľajú priečinky, priečinky môžu byť stále spustené. Pred spustením skenovania vždy počká 10 minút.",
         "include-in-dashboard-label": "Zahrnúť v Dashboarde",
         "include-in-dashboard-tooltip": "Mali by byť v Dashboarde zahrnuté série z knižnice. Ovplyvní to všetky streamy, ako sú Pokračovať v čítaní, Naposledy aktualizované, Nedávno pridané alebo akékoľvek vlastné doplnky.",
         "include-in-search-label": "Zahrnúť do vyhľadávania",
@@ -694,16 +681,13 @@
         "exclude-patterns-label": "Vylúčiť vzory",
         "exclude-patterns-tooltip": "Nakonfigurujte sadu vzorov (Glob syntax), s ktorými bude Kavita zhodovať pri skenovaní adresárov a vylúči ich z výsledkov Scanner.",
         "help": "{{common.help}}",
-        "help-us-part-1": "Pomôžte nám: ",
         "type-tooltip": "Typ knižnice určuje, ako sa analyzujú názvy súborov a či používateľské rozhranie zobrazuje kapitoly (manga) vs. čísla (komiksy). Viac podrobností o rozdieloch medzi typmi knižníc nájdete na wiki.",
-        "kavitaplus-eligible-label": "Kavita+ Oprávnené",
         "allow-metadata-matching-label": "Povoliť zhodu metadát",
         "allow-metadata-matching-tooltip": "Mala by Kavita stiahnuť metadáta pre série v rámci tejto knižnice. Toto sa uskutoční len vtedy, ak má server aktívne predplatné Kavita+.",
         "enable-metadata-label": "Povoliť metadáta (ComicInfo/Epub/PDF)",
         "enable-metadata-tooltip": "Povoliť Kavite čítať súbory s metadátami, ktoré prepíšu analýzu názvov súborov.",
         "remove-prefix-for-sortname-label": "Odstránenie bežných predpon pre názov zoradenia",
         "remove-prefix-for-sortname-tooltip": "Kavita odstráni z názvov pre názov zoradenia bežné predpony ako „The“, „A“, „An“. Neprepíše nastavené metadáta.",
-        "files-at-root-warning": "Jeden alebo viacero priečinkov obsahuje súbory v koreňovom adresári. Kavita to nepodporuje.",
         "inherit-web-links-label": "Zdediť webové odkazy z prvej kapitoly",
         "inherit-web-links-tooltip": "Mali by série dediť webové odkazy z ich prvej kapitoly"
     },
@@ -861,13 +845,7 @@
     },
     "manage-media-issues": {
         "filter-label": "{{common.filter}}",
-        "description-part-2": "wiki.",
-        "clear-alerts": "Vymazať upozornenia",
-        "comment-header": "Komentár",
-        "created-header": "Vytvorené",
-        "no-data": "{{common.no-data}}",
-        "file-header": "Súbor",
-        "description-part-1": "Táto tabuľka obsahuje problémy zistené počas skenovania alebo čítania vašich médií. Môžete ju kedykoľvek vymazať a na vykonanie analýzy použiť Library (Force) Scan (vynútené skenovanie). Zoznam niektorých bežných chýb a ich význam nájdete na stránke "
+        "no-data": "{{common.no-data}}"
     },
     "manage-email-settings": {
         "description": "Aby ste mohli používať niektoré funkcie Kavity, ako je Zabudnuté heslo a Odoslať do zariadenia, musí byť nastavený poskytovateľ e-mailu. Ostatné funkcie, ako zabudnuté heslo, vyžadujú zásah správcu bez nastavenia e-mailu.",
@@ -938,7 +916,6 @@
         "encode-as-description-part-1": "WebP/AVIF môže drasticky znížiť požiadavky na priestor pre súbory. WebP/AVIF nie je podporovaný vo všetkých prehliadačoch alebo verziách. Ak chcete zistiť, či sú tieto nastavenia vhodné pre vaše nastavenie, navštívte stránku ",
         "encode-as-description-part-2": "Môžem použiť WebP?",
         "encode-as-description-part-3": "Môžem použiť AVIF?",
-        "encode-as-warning": "Po prechode na WebP/AVIF nemôžete konvertovať späť na PNG. Na obnovenie všetkých obalov budete musieť obnoviť obaly vo svojich knižniciach. Záložky a obľúbené ikony nie je možné konvertovať.",
         "media-warning": "Po uložení musíte spustiť úlohu konverzie médií na karte Úlohy.",
         "encode-as-label": "Uložiť médiá ako",
         "encode-as-tooltip": "Všetky médiá, ktoré Kavita spravuje (obálky, záložky, favicony), budú kódované ako tento typ.",
@@ -1051,9 +1028,6 @@
         "convert-media-task-desc": "Spustí dlhotrvajúcu úlohu, ktorá skonvertuje všetky médiá spravované kavitou na cieľové kódovanie. Je to pomalé (najmä na zariadeniach ARM).",
         "bust-cache-task-desc": "Preruší medzipamäť Kavity+, - malo by sa používať iba pri ladení zlých zápasov.",
         "bust-cache-task-success": "Vyrovnávacia pamäť Kavita+ bola prerušená",
-        "bust-locale-task": "Preruší lokálnu vyrovnávaciu pamäť",
-        "bust-locale-task-desc": "Preruší lokálnu vyrovnávaciu pamäť. To môže vyriešiť problémy s reťazcami, ktoré sa po aktualizácii nezobrazujú správne. Vyžaduje sa obnovenie prehliadača.",
-        "bust-locale-task-success": "Lokálna vyrovnávacia pamäť bola prerušená",
         "clear-reading-cache-task": "Vymazať vyrovnávaciu pamäť čítania",
         "clear-reading-cache-task-desc": "Vymaže súbory vo vyrovnávacej pamäti na čítanie. Užitočné, keď ste práve aktualizovali súbor, ktorý ste predtým čítali za posledných 24 hodín.",
         "clear-reading-cache-task-success": "Vyrovnávacia pamäť bola vymazaná",
@@ -1235,17 +1209,7 @@
         "date-range-title": "Rozsah dátumov"
     },
     "events-widget": {
-        "title-alt": "Aktivita",
-        "dismiss-all": "Odmietnuť všetko",
-        "update-available": "Aktualizácia je dostupná",
-        "downloading-item": "Sťahuje sa {{item}}",
-        "more-info": "Kliknite pre viac informácií",
-        "close": "{{common.close}}",
-        "users-online-count": "{{num}} Používateľov online",
-        "active-events-title": "Aktívne udalosti:",
-        "no-data": "Moc sa tu toho nedeje",
-        "left-to-process": "Zostáva spracovať: {{leftToProcess}}",
-        "download-in-queue": "Počet stiahnutí v poradí: {{num}}"
+        "title-alt": "Aktivita"
     },
     "shortcuts-modal": {
         "title": "Klávesové skratky",
@@ -1323,9 +1287,7 @@
     },
     "infinite-scroller": {
         "continuous-reading-prev-chapter-alt": "Skrolovaním nahor sa presuniete na predchádzajúcu kapitolu",
-        "continuous-reading-prev-chapter": "Predchádzajúca kapitola",
-        "continuous-reading-next-chapter-alt": "Skrolovaním nahor sa presuniete na ďalšiu kapitolu",
-        "continuous-reading-next-chapter": "Ďalšia kapitola"
+        "continuous-reading-prev-chapter": "Predchádzajúca kapitola"
     },
     "manga-reader": {
         "back": "Naspäť",
@@ -1694,15 +1656,12 @@
         "description": "Rôzne aspekty Kavity si môžete prispôsobiť zmenou poradia, prepnutím viditeľnosti a naviazaním inteligentných filtrov/externých zdrojov na vašu domovskú stránku alebo bočnú navigáciu."
     },
     "customize-dashboard-streams": {
-        "no-data": "Všetky smart filtre boli pridané do Dashboard-u alebo ešte neboli vytvorené.",
         "add": "{{common.add}}",
         "filter": "{{common.filter}}",
         "clear": "{{common.clear}}",
         "smart-filter-title": "{{customize-dashboard-modal.title-smart-filters}}"
     },
     "customize-sidenav-streams": {
-        "no-data": "Všetky Smart filtre boli pridané do bočnej navigácie alebo ešte neboli vytvorené žiadne.",
-        "no-data-external-source": "Všetky externé zdroje boli pridané do bočnej navigácie alebo ešte neboli vytvorené žiadne.",
         "add": "{{common.add}}",
         "filter": "{{common.filter}}",
         "clear": "{{common.clear}}",
@@ -1733,17 +1692,6 @@
         "filter-name-unique": "Názvy inteligentných filtrov musia byť jedinečné",
         "edit": "{{common.edit}}",
         "cancel": "{{common.cancel}}"
-    },
-    "edit-external-source-item": {
-        "not-unique": "Externý zdroj už existuje s týmto host-om. Uistite sa, že nemáte duplikáty",
-        "title": "Nový externý zdroj",
-        "host-label": "Host",
-        "name-label": "Meno",
-        "api-key-label": "API kľúč",
-        "save": "{{common.save}}",
-        "edit": "{{common.edit}}",
-        "cancel": "{{common.cancel}}",
-        "delete": "{{common.delete}}"
     },
     "stream-pipe": {
         "on-deck": "{{dashboard.on-deck-title}}",
@@ -1863,7 +1811,6 @@
         "load-next-chapter": "Načítala sa ďalšia {{entity}}",
         "load-prev-chapter": "Predchádzajúci {{entity}} bol načítaný",
         "account-registration-complete": "Registrácia účtu dokončená",
-        "account-migration-complete": "Migrácia účtu je dokončená",
         "password-reset": "Obnovenie Hesla",
         "password-updated": "Heslo bolo aktualizované",
         "forced-scan-queued": "Bola spustený vynútený sken pre {{name}}",
@@ -2853,18 +2800,6 @@
         "client-devices-this-month-header": "Klientske zariadenia tento mesiac",
         "client-devices-mobile-vs-pc-header": "Mobilné zariadenia vs. počítače tento mesiac",
         "no-data": "{{common.no-data}}"
-    },
-    "client-device-card": {
-        "auth-type-label": "Typ overenia",
-        "browser-label": "Prehliadač",
-        "platform-label": "{{manage-devices.platform-label}}",
-        "screen-label": "Obrazovka",
-        "version-label": "Verzia aplikácie",
-        "first-seen-label": "Prvýkrát videný",
-        "last-seen-label": "Naposledy videný",
-        "active": "Aktívne",
-        "save": "{{common.save}}",
-        "local": "Miestne"
     },
     "change-username": {
         "username-label": "{{common.username}}",

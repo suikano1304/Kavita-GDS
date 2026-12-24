@@ -6,11 +6,12 @@ using Kavita.Models.Entities.Metadata;
 using Kavita.Models.Entities.MetadataMatching;
 using Kavita.Models.Entities.Person;
 using Kavita.Models.Entities.Progress;
+using Kavita.Models.Entities.ReadingLists;
 using Kavita.Models.Entities.User;
 
 namespace Kavita.Models.Entities;
 
-public class Chapter : IEntityDate, IHasReadTimeEstimate, IHasCoverImage, IHasKPlusMetadata, IHasMetadataIds, IHasTags<Tag>
+public class Chapter : IEntityDate, IHasReadTimeEstimate, IHasKPlusMetadata, IHasMetadataIds, IHasTags<Tag>, IGdsCover
 {
     public int Id { get; set; }
     /// <summary>
@@ -43,8 +44,13 @@ public class Chapter : IEntityDate, IHasReadTimeEstimate, IHasCoverImage, IHasKP
     public DateTime CreatedUtc { get; set; }
     public DateTime LastModifiedUtc { get; set; }
 
+    [Obsolete("Use CoverImageFile")]
     public string? CoverImage { get; set; }
+    public int? CoverImageFileId { get; set; }
+    public ImageFile? CoverImageFile { get; set; }
+    [Obsolete("Use CoverImageFile")]
     public string PrimaryColor { get; set; }
+    [Obsolete("Use CoverImageFile")]
     public string SecondaryColor { get; set; }
     public bool CoverImageLocked { get; set; }
     /// <summary>
@@ -77,6 +83,7 @@ public class Chapter : IEntityDate, IHasReadTimeEstimate, IHasCoverImage, IHasKP
     /// <summary>
     /// Used internally for whitespace/case-insensitive title matching. <see cref="Kavita.Common.Extensions.StringExtensions.ToNormalized"/>
     /// </summary>
+    [Kavita.Models.Attributes.ExportScrub(Kavita.Models.Entities.Enums.ExportScrubKind.FreeText)]
     public string NormalizedTitleName { get; set; } = string.Empty;
     /// <summary>
     /// Date which chapter was released
@@ -193,6 +200,7 @@ public class Chapter : IEntityDate, IHasReadTimeEstimate, IHasCoverImage, IHasKP
     /// The files that represent this Chapter
     /// </summary>
     public ICollection<MangaFile> Files { get; set; } = null!;
+    public ICollection<ReadingListItem> ReadingListItems { get; set; }
 
 
     public Volume Volume { get; set; } = null!;
@@ -200,11 +208,6 @@ public class Chapter : IEntityDate, IHasReadTimeEstimate, IHasCoverImage, IHasKP
 
     public ICollection<ExternalReview> ExternalReviews { get; set; } = [];
     public ICollection<ExternalRating> ExternalRatings { get; set; } = null!;
-    public void ResetColorScape()
-    {
-        PrimaryColor = string.Empty;
-        SecondaryColor = string.Empty;
-    }
 
     public bool IsPersonRoleLocked(PersonRole role)
     {

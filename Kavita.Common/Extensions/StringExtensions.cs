@@ -1,4 +1,5 @@
 ﻿using System;
+using System.Buffers;
 using System.Collections.Generic;
 using System.Collections.Immutable;
 using System.Globalization;
@@ -6,6 +7,7 @@ using System.IO;
 using System.Linq;
 using System.Text;
 using System.Text.RegularExpressions;
+using System.Xml;
 
 namespace Kavita.Common.Extensions;
 #nullable enable
@@ -15,6 +17,13 @@ public static partial class StringExtensions
     private static readonly Regex SentenceCaseRegex = new(@"(^[a-z])|\.\s+(.)",
         RegexOptions.ExplicitCapture | RegexOptions.Compiled,
         TimeSpan.FromMilliseconds(500));
+
+    private static readonly Regex NonPrintableAsciiRegex = new(@"[^\u0020-\u007E]",
+        RegexOptions.ExplicitCapture | RegexOptions.Compiled,
+        TimeSpan.FromMilliseconds(500));
+
+    private static readonly Regex RepeatedSlashRegex = new("/{2,}",
+        RegexOptions.Compiled, TimeSpan.FromMilliseconds(500));
 
     /// <summary>
     /// Normalize everything within Kavita. Some characters don't fall under Unicode, like full-width characters and need to be
@@ -37,7 +46,7 @@ public static partial class StringExtensions
                 .Replace("\r", string.Empty);
 
             // Optionally remove other potentially unwanted characters
-            sanitized = Regex.Replace(sanitized, @"[^\u0020-\u007E]", string.Empty); // Removes non-printable ASCII
+            sanitized = NonPrintableAsciiRegex.Replace(sanitized, string.Empty);// Removes non-printable ASCII
 
             return sanitized.Trim(); // Trim any leading/trailing whitespace
         }
@@ -64,19 +73,33 @@ public static partial class StringExtensions
         {
             if (string.IsNullOrEmpty(value)) return string.Empty;
 
-            var composed = value.Normalize(NormalizationForm.FormC);
+            string composed;
+            try { composed = value.Normalize(NormalizationForm.FormC); }
+            catch (ArgumentException)
+            {
+                // Replace invalid UTF-16 before normalizing user-supplied catalogue text.
+                composed = Encoding.UTF8.GetString(Encoding.UTF8.GetBytes(value)).Replace('\ufffe', '\ufffd').Normalize(NormalizationForm.FormC);
+            }
             return NormalizeRegex.Replace(composed, string.Empty).Trim().ToLower();
         }
 
         /// <summary>
-        /// Normalizes the slashes in a path to be <see cref="Path.AltDirectorySeparatorChar"/>
+        /// Normalizes the slashes in a path to be <see cref="Path.AltDirectorySeparatorChar"/>, collapsing repeats. On Windows a
+        /// leading run of slashes becomes <c>//</c>, so a UNC path keeps its prefix. A <c>\</c> is a separator only on Windows
         /// </summary>
-        /// <example>/manga/1\1 -> /manga/1/1</example>
-        /// <returns></returns>
+        /// <example>/manga/1\1 -> /manga/1/1 (Windows) or /manga/1\1 (Linux, macOS), \\Server\Share -> //Server/Share (Windows)</example>
         public string NormalizePath()
         {
-            return string.IsNullOrEmpty(value) ? string.Empty : value.Replace('\\', Path.AltDirectorySeparatorChar)
-                .Replace(@"//", Path.AltDirectorySeparatorChar + string.Empty);
+            if (string.IsNullOrEmpty(value)) return string.Empty;
+
+            // Linux and macOS allow \ in a file or folder name
+            var path = OperatingSystem.IsWindows() ? value.Replace('\\', Path.AltDirectorySeparatorChar) : value;
+            if (!path.Contains("//", StringComparison.Ordinal)) return path;
+
+            // Linux and macOS read a leading // as /, only Windows has UNC paths
+            var isUnc = OperatingSystem.IsWindows() && path.StartsWith("//", StringComparison.Ordinal);
+            var collapsed = RepeatedSlashRegex.Replace(path, "/");
+            return isUnc ? "/" + collapsed : collapsed;
         }
 
         public float AsFloat(float defaultValue = 0.0f)
@@ -204,6 +227,30 @@ public static partial class StringExtensions
 
             return (long)(value1 * multiplier);
         }
+    }
+
+    /// <summary>
+    /// Drops characters XML 1.0 can't hold (control characters, lone surrogates, U+FFFE/U+FFFF), which XML writers throw on
+    /// </summary>
+    public static string RemoveInvalidXmlChars(this string input)
+    {
+        if (string.IsNullOrEmpty(input)) return input;
+
+        var sb = new StringBuilder(input.Length);
+        var remaining = input.AsSpan();
+
+        while (!remaining.IsEmpty)
+        {
+            var status = Rune.DecodeFromUtf16(remaining, out var rune, out var consumed);
+            if (status == OperationStatus.Done && (!rune.IsBmp || XmlConvert.IsXmlChar((char) rune.Value)))
+            {
+                sb.Append(remaining[..consumed]);
+            }
+
+            remaining = remaining[consumed..];
+        }
+
+        return sb.ToString();
     }
 
     [GeneratedRegex(@"^\s*(\d+(?:\.\d+)?)\s*([KMGTPE]?B)\s*$", RegexOptions.IgnoreCase, 500)]

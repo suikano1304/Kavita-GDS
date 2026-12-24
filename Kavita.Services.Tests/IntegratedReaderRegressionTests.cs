@@ -28,9 +28,9 @@ public sealed class IntegratedReaderRegressionTests : IDisposable
         Directory.CreateDirectory(_root);
         _directories = new DirectoryService(Substitute.For<ILogger<DirectoryService>>(), new FileSystem());
         _books = new BookService(Substitute.For<ILogger<BookService>>(), _directories,
-            Substitute.For<IImageService>(), Substitute.For<IMediaErrorService>(), Substitute.For<IUnitOfWork>());
+            Substitute.For<IMediaErrorService>(), Substitute.For<IUnitOfWork>());
         _archives = new ArchiveService(Substitute.For<ILogger<ArchiveService>>(), _directories,
-            Substitute.For<IImageService>(), Substitute.For<IMediaErrorService>());
+            Substitute.For<IMediaErrorService>());
     }
 
     private string Epub(string manifest, string spine, string extra = "", bool epub3 = false, params (string, string)[] files)
@@ -47,6 +47,23 @@ public sealed class IntegratedReaderRegressionTests : IDisposable
         return path;
     }
     private const string ChapterItem = "<item id='c' href='chapter.xhtml' media-type='application/xhtml+xml'/>";
+
+    [Fact]
+    public async Task MissingOpfPrefix_UsesReadOnlyRepair()
+    {
+        var path = Epub(ChapterItem, "<itemref idref='c'/>", "<dc:creator opf:role='aut'>Author</dc:creator>");
+        var hash = SHA256.HashData(File.ReadAllBytes(path));
+        using var lease = EpubBookOpener.Open(path, _root, BookService.LenientBookReaderOptions);
+        Assert.Contains("Readable text", await Assert.Single(lease.Book.GetReadingOrder()).ReadContentAsync());
+        Assert.Equal(hash, SHA256.HashData(File.ReadAllBytes(path)));
+    }
+
+    [Fact]
+    public void UnrelatedUndeclaredPrefix_DoesNotCreateRepair()
+    {
+        var path = Epub(ChapterItem, "<itemref idref='c'/>", "<dc:creator other:role='aut'>Author</dc:creator>");
+        Assert.False(EpubManifestRepairHelper.TryCreateDeduplicatedManifestCopy(path, _root, out _));
+    }
 
     [Fact]
     public async Task DuplicateSpine_PreservesEveryOccurrenceAndLinksToFirst()
@@ -171,7 +188,7 @@ public sealed class IntegratedReaderRegressionTests : IDisposable
         reader.When(r => r.Extract(Arg.Any<string>(), Arg.Any<string>(), MangaFormat.Archive, 1))
             .Do(call => _archives.ExtractArchive(call.ArgAt<string>(0), call.ArgAt<string>(1)));
         var cache = new CacheService(Substitute.For<ILogger<CacheService>>(), Substitute.For<IUnitOfWork>(), _directories,
-            reader, Substitute.For<IBookmarkService>(), Substitute.For<ILocalizationService>());
+            reader, Substitute.For<IBookmarkService>(), Substitute.For<ILocalizationService>(), Substitute.For<IImagePipeline>());
         var destination = Path.Join(_root, "mixed");
         await cache.ExtractChapterFiles(destination, files);
         Assert.Equal(new byte[] {2, 1},

@@ -1,6 +1,7 @@
 using System.IO.Abstractions;
 using System.Xml;
 using Kavita.API.Services;
+using Kavita.Database.Tests;
 using Kavita.Models.Entities.Enums;
 using Kavita.Models.Metadata;
 using Kavita.Models.Parser;
@@ -11,10 +12,12 @@ using NSubstitute.ExceptionExtensions;
 
 namespace Kavita.Services.Tests;
 
-public class ReadingItemServiceTests
+public class ReadingItemServiceTests : AbstractFsTest
 {
-    private const string EpubPath = "B:/Fiction/Martha Wells/The Murderbot Diaries/Fugitive Telemetry.epub";
-    private const string ArchivePath = "M:/Manga/Accel World/Accel World Vol. 1.cbz";
+    private static readonly string EpubFolder = Root + "Fiction/Martha Wells/The Murderbot Diaries";
+    private static readonly string EpubPath = EpubFolder + "/Fugitive Telemetry.epub";
+    private static readonly string ArchiveFolder = Root + "Manga/Accel World";
+    private static readonly string ArchivePath = ArchiveFolder + "/Accel World Vol. 1.cbz";
 
     private readonly IBookService _bookService = Substitute.For<IBookService>();
     private readonly IArchiveService _archiveService = Substitute.For<IArchiveService>();
@@ -23,7 +26,7 @@ public class ReadingItemServiceTests
     public ReadingItemServiceTests()
     {
         var directoryService = new DirectoryService(Substitute.For<ILogger<DirectoryService>>(), new FileSystem());
-        _readingItemService = new ReadingItemService(_archiveService, _bookService, Substitute.For<IImageService>(),
+        _readingItemService = new ReadingItemService(_archiveService, _bookService,
             directoryService, Substitute.For<ILogger<ReadingItemService>>());
     }
 
@@ -39,14 +42,14 @@ public class ReadingItemServiceTests
     };
 
     private ParseFileResult ParseEpub() =>
-        _readingItemService.ParseFile(EpubPath, "B:/Fiction/Martha Wells/The Murderbot Diaries", "B:/Fiction", LibraryType.Book, true);
+        _readingItemService.ParseFile(EpubPath, EpubFolder, Root + "Fiction", LibraryType.Book, true);
 
     [Fact]
     public void ParseFile_UnreadableComicInfo_IsImportedWithAnIssue()
     {
         _archiveService.GetComicInfo(ArchivePath).Throws(new InvalidDataException("End of Central Directory record could not be found."));
 
-        var result = _readingItemService.ParseFile(ArchivePath, "M:/Manga/Accel World", "M:/Manga", LibraryType.Manga, true);
+        var result = _readingItemService.ParseFile(ArchivePath, ArchiveFolder, Root + "Manga", LibraryType.Manga, true);
 
         Assert.Equal("Accel World", result.Info?.Series);
         Assert.Equal(MediaErrorReason.MetadataUnreadable, result.Issue?.Reason);
@@ -94,5 +97,33 @@ public class ReadingItemServiceTests
 
         Assert.NotNull(result.Info);
         Assert.Null(result.Issue);
+    }
+    [Theory]
+    [InlineData("A1B84 1 [작가]", "A1B84", "1")]
+    [InlineData("A1B84. 3 [작가]", "A1B84", "3")]
+    [InlineData("테스트 소설-하 [작가]", "테스트 소설", "2")]
+    [InlineData("테스트 소설1 [작가]", "테스트 소설", "1")]
+    [InlineData("테스트？ 6.5권", "테스트？", "6.5")]
+    [InlineData("테스트？ 10권 (완결)", "테스트？", "10")]
+    [InlineData("단편 [작가] 2023", "단편", Scanner.Parser.LooseLeafVolume)]
+    public void GdsEpubWithoutEmbeddedMetadata(string stem, string series, string volume)
+    {
+        var path = Path.Join(Root, "GDS", stem, stem + ".epub");
+        var result = _readingItemService.ParseFile(path, Path.GetDirectoryName(path)!, Root, LibraryType.GDS, false);
+        Assert.Null(result.Issue);
+        Assert.Equal(series, result.Info!.Series);
+        Assert.Equal(volume, result.Info.Volumes);
+    }
+    [Theory]
+    [InlineData("[단행] 작품/01권.epub", "작품", "1")]
+    [InlineData("작품/epub/작품 6.5권.epub", "작품", "6.5")]
+    [InlineData("숫자 1984/숫자 1984.epub", "숫자 1984", Scanner.Parser.LooseLeafVolume)]
+    public void GdsExistingFolderIdentity(string relativePath, string series, string volume)
+    {
+        var path = Path.Join(Root, "GDS", relativePath);
+        var result = _readingItemService.ParseFile(path, Path.GetDirectoryName(path)!, Root, LibraryType.GDS, false);
+        Assert.Null(result.Issue);
+        Assert.Equal(series, result.Info!.Series);
+        Assert.Equal(volume, result.Info.Volumes);
     }
 }

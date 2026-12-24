@@ -8,7 +8,9 @@ using Kavita.API.Database;
 using Kavita.API.Repositories;
 using Kavita.API.Services;
 using Kavita.API.Services.ReadingLists;
+using Kavita.Common;
 using Kavita.Common.Extensions;
+using Kavita.Common.Helpers;
 using Kavita.Database;
 using Kavita.Models.Constants;
 using Kavita.Models.DTOs.ReadingLists.CBL;
@@ -65,8 +67,8 @@ public class CblController(IReadingListService readingListService, IDirectorySer
         var userId = UserId;
         var filename = cblFile.FileName;
 
-        var (isInvalid, actionResult) = await HasInvalidExtensionAsync(filename, filename);
-        if (isInvalid) return actionResult!;
+        var invalidFileName = await ValidateCblFileNameAsync(filename);
+        if (invalidFileName != null) return invalidFileName;
 
         await SaveCblFile(cblFile, userId, filename);
 
@@ -95,23 +97,22 @@ public class CblController(IReadingListService readingListService, IDirectorySer
             return BadRequest(ex.Message);
         }
 
+        var filename = dto.Url.UrlFilePath().SanitizeFileName();
+
+        var invalidFileName = await ValidateCblFileNameAsync(filename);
+        if (invalidFileName != null) return invalidFileName;
+
         var dir = GetCblManagerFolder(UserId);
         Directory.CreateDirectory(dir);
 
-        string fullPath;
-        string filename;
         try
         {
-            fullPath = await dto.Url.DownloadFileAsync(dir, cancellationToken: ct);
-            filename = Path.GetFileName(fullPath);
+            await FlurlConfiguration.DownloadToFileAsync(dto.Url, Path.Join(dir, filename), ControllerConstants.MaxUploadSizeBytes, ct);
         }
-        catch (FlurlHttpException)
+        catch (Exception ex) when (ex is FlurlHttpException or KavitaException)
         {
             return BadRequest(await localizationService.TranslateAsync("cbl-import-download-from-url"));
         }
-
-        var (isInvalid, actionResult) = await HasInvalidExtensionAsync(filename, fullPath);
-        if (isInvalid) return actionResult!;
 
         return Ok(new CblSavedFileDto
         {
@@ -122,21 +123,17 @@ public class CblController(IReadingListService readingListService, IDirectorySer
         });
     }
 
-    private async Task<(bool IsInvalid, ActionResult? ActionResult)> HasInvalidExtensionAsync(string filename, string fullPath)
+    private async Task<ActionResult?> ValidateCblFileNameAsync(string filename)
     {
-        if (!IsPathWithinDirectory(GetCblManagerFolder(UserId), filename))
-        {
-            return (true, BadRequest(await localizationService.TranslateAsync("cbl-import-validation-types")));
-        }
-
         var ext = Path.GetExtension(filename);
-        if (!ext.Equals(".cbl", StringComparison.OrdinalIgnoreCase) && !ext.Equals(".json", StringComparison.OrdinalIgnoreCase))
+        var isCblFile = ext.Equals(".cbl", StringComparison.OrdinalIgnoreCase) || ext.Equals(".json", StringComparison.OrdinalIgnoreCase);
+
+        if (!isCblFile || !IsPathWithinDirectory(GetCblManagerFolder(UserId), filename))
         {
-            if (System.IO.File.Exists(fullPath) && filename != fullPath) System.IO.File.Delete(fullPath);
-            return (true, BadRequest(await localizationService.TranslateAsync("cbl-import-validation-types")));
+            return BadRequest(await localizationService.TranslateAsync("cbl-import-validation-types"));
         }
 
-        return (false, null);
+        return null;
     }
 
 
@@ -153,20 +150,32 @@ public class CblController(IReadingListService readingListService, IDirectorySer
 
         foreach (var item in request.Items)
         {
-            var (isInvalid, actionResult) = await HasInvalidExtensionAsync(item.Name, item.Path);
-            if (isInvalid) return actionResult!;
+            CblRepoItemDto file;
+            string content;
+            try
+            {
+                file = await cblGithubService.GetFile(item.Path);
 
-            var content = await cblGithubService.GetFileContent(item.Path);
-            SaveCblFileFromContent(content, userId, item.Name);
+                var invalidFileName = await ValidateCblFileNameAsync(file.Name);
+                if (invalidFileName != null) return invalidFileName;
+
+                content = await cblGithubService.GetFileContent(file.Path);
+            }
+            catch (KavitaException ex)
+            {
+                return BadRequest(await localizationService.TranslateAsync(userId, ex.Message, item.Path));
+            }
+
+            SaveCblFileFromContent(content, userId, file.Name);
 
             savedFiles.Add(new CblSavedFileDto
             {
-                Name = item.Name,
-                FileName = item.Name,
+                Name = file.Name,
+                FileName = file.Name,
                 Provider = ReadingListProvider.Url,
-                RepoPath = item.Path,
-                DownloadUrl = item.DownloadUrl,
-                Sha = item.Sha
+                RepoPath = file.Path,
+                DownloadUrl = file.DownloadUrl,
+                Sha = file.Sha
             });
         }
 
@@ -191,7 +200,7 @@ public class CblController(IReadingListService readingListService, IDirectorySer
             return BadRequest(await localizationService.TranslateAsync("file-doesnt-exist"));
         }
 
-        var summary = await cblImporterService.ValidateList(userId, fullPath);
+        var summary = await cblImporterService.ValidateList(userId, fullPath, dto.Provider, dto.RepoPath, dto.DownloadUrl);
         summary.FileName = dto.FileName;
         return Ok(summary);
     }
@@ -217,7 +226,7 @@ public class CblController(IReadingListService readingListService, IDirectorySer
         try
         {
             var summary = await cblImporterService.UpsertReadingList(
-                userId, fullPath, dto.Decisions, dto.Promote);
+                userId, fullPath, dto.Decisions, dto.Promote, dto.Provider, dto.RepoPath, dto.DownloadUrl);
             summary.FileName = dto.FileName;
 
 
@@ -239,6 +248,11 @@ public class CblController(IReadingListService readingListService, IDirectorySer
                         readingList.ShaHash = dto.Sha;
                         readingList.LastSyncedUtc = DateTime.UtcNow;
                         readingList.LastSyncCheckUtc = DateTime.UtcNow;
+                    }
+                    else if (dto.Provider == ReadingListProvider.File && string.IsNullOrEmpty(readingList.SourcePath))
+                    {
+                        // Allow syncing on re-upload when name changes
+                        readingList.SourcePath = Path.GetFileName(dto.FileName);
                     }
                     else if (!string.IsNullOrEmpty(dto.DownloadUrl))
                     {
@@ -493,7 +507,15 @@ public class CblController(IReadingListService readingListService, IDirectorySer
         var ct = HttpContext.RequestAborted;
         if (path.Contains("..") || path.Contains("http://")) return BadRequest();
 
-        var result = await cblGithubService.BrowseRepo(path);
+        CblRepoBrowseResultDto result;
+        try
+        {
+            result = await cblGithubService.BrowseRepo(path);
+        }
+        catch (KavitaException ex)
+        {
+            return BadRequest(await localizationService.TranslateAsync(UserId, ex.Message, path));
+        }
 
         var syncedPaths = await dataContext.ReadingList
             .Where(rl => rl.AppUserId == UserId

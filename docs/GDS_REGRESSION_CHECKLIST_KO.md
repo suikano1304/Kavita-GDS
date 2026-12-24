@@ -251,3 +251,11 @@ PASS 기준:
 - 느린 표지 생성 작업과 리더의 페이지 수 보정을 경쟁시킨다. 표지 저장이 오래된 페이지 수를 덮어쓰지 않아야 하며, 파일 수만 보정되고 챕터 합계가 0/1로 남은 상태도 관련 합계를 한 번만 갱신해 복구한다.
 
 - OPDS progress symbols must follow the chapter/list title, so title-sorting clients keep volume order as progress changes. Verify a completed fourth volume still recommends a partially read fifth, not the sixth. Apply the same access/age eligibility when selecting reading-list continuation and rendering its items.
+
+## 0.9.2 스키마 이전과 파일 보존
+
+- 이전 버전 DB에서 업그레이드하고 재시작한 뒤 한글 검색 열, GDS 변경 감지 값, 파일 생성 시각, 진행 기록과 서재 권한을 이전 값과 비교한다.
+- 폴더명과 파일명이 같은 EPUB, 연도 접미사, 소수 권수, 저자가 다른 동명 작품과 잘못된 단일 페이지 힌트를 확인한다.
+- 선언되지 않은 OPF 속성 접두사는 복사본에서만 보정하고 다른 XML 오류는 숨기지 않는다.
+- 기존 TXT를 그대로 둔 채 다른 경로의 EPUB을 추가하고 두 파일 및 기존 독서 기록의 보존을 확인한다.
+- 표지 이전 후 이미지 참조, 텍스트 표지 생성과 실제 응답을 확인한다.

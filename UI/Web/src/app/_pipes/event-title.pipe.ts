@@ -22,6 +22,9 @@ type TitleBody = Partial<{
   updateVersion: string;
   provider: ScrobbleProvider;
   seriesScan: SeriesScanTarget | null;
+  seriesName: string | null;
+  sentCount: number;
+  failedCount: number;
 }>;
 
 /**
@@ -58,6 +61,9 @@ export class EventTitlePipe implements PipeTransform {
           : this.translocoService.translate(`${PREFIX}.scan-progress`, {libraryName});
       }
       case EVENTS.CoverUpdateProgress:
+        if (body.seriesName) {
+          return this.translocoService.translate(`${PREFIX}.cover-update-series-progress`, {seriesName: body.seriesName});
+        }
         if (!libraryName) return source.title;
         return this.translocoService.translate(`${PREFIX}.cover-update-progress`, {libraryName});
       case EVENTS.WordCountAnalyzerProgress:
@@ -65,12 +71,12 @@ export class EventTitlePipe implements PipeTransform {
         return this.translocoService.translate(`${PREFIX}.word-count-analyzer-progress`, {libraryName});
       case EVENTS.BackupDatabaseProgress:
         return this.translocoService.translate(`${PREFIX}.backup-database-progress`);
+      case EVENTS.DebugExportProgress:
+        return this.translocoService.translate(`${PREFIX}.debug-export-progress`);
       case EVENTS.CleanupProgress:
         return this.translocoService.translate(`${PREFIX}.cleanup-progress`);
-      case EVENTS.ConvertBookmarksProgress:
-        return this.translocoService.translate(`${PREFIX}.convert-bookmarks-progress`);
-      case EVENTS.ConvertCoversProgress:
-        return this.translocoService.translate(`${PREFIX}.convert-covers-progress`);
+      case EVENTS.ConvertMediaProgress:
+        return this.translocoService.translate(`${PREFIX}.convert-media-progress`);
       case EVENTS.SmartCollectionSync:
         if (!body.collectionName) return source.title;
         return this.translocoService.translate(`${PREFIX}.smart-collection-sync`, {collectionName: body.collectionName});
@@ -97,6 +103,10 @@ export class EventTitlePipe implements PipeTransform {
       }
       case EVENTS.ExternalMatchRateLimitError:
         return this.translocoService.translate(`${PREFIX}.external-match-rate-limit`);
+      case EVENTS.ScrobbleSyncCompleted:
+        if (body.sentCount == null || body.failedCount == null) return source.title;
+        return this.translocoService.translate(`${PREFIX}.scrobble-sync-completed`,
+          {sent: body.sentCount, failed: body.failedCount});
       default:
         return source.title;
     }

@@ -26,6 +26,7 @@ using Kavita.Models.DTOs.Filtering.v2.SortOptions;
 using Kavita.Models.DTOs.KavitaPlus.ExternalMetadata;
 using Kavita.Models.DTOs.KavitaPlus.Metadata;
 using Kavita.Models.DTOs.KavitaPlus.Scrobble;
+using Kavita.Models.DTOs.Kobo;
 using Kavita.Models.DTOs.Metadata;
 using Kavita.Models.DTOs.Person;
 using Kavita.Models.DTOs.Reader;
@@ -41,6 +42,7 @@ using Kavita.Models.Entities.User;
 using Kavita.Models.Extensions;
 using Kavita.Models.Misc;
 using Kavita.Models.Parser;
+using Kavita.Models.DTOs.Theme;
 using Microsoft.EntityFrameworkCore;
 
 
@@ -49,6 +51,7 @@ namespace Kavita.Database.Repositories;
 public class SeriesRepository(DataContext context, IMapper mapper) : ISeriesRepository
 {
     private readonly Regex _yearRegex = new(@"\d{4}", RegexOptions.Compiled, TimeSpan.FromMilliseconds(500));
+    private const int IdLookupBatchSize = 50;
 
     public void Add(Series series)
     {
@@ -108,6 +111,17 @@ public class SeriesRepository(DataContext context, IMapper mapper) : ISeriesRepo
             .AnyAsync(ct);
     }
 
+    public async Task<bool> HasAnySeriesForUserAsync(int userId, CancellationToken ct = default)
+    {
+        var ageRestriction = await context.AppUser.GetUserAgeRestriction(userId, ct);
+        var libraryIds = context.Library.GetUserLibraries(userId);
+
+        return await context.Series
+            .Where(s => libraryIds.Contains(s.LibraryId))
+            .RestrictAgainstAgeRestriction(ageRestriction)
+            .AnyAsync(ct);
+    }
+
 
     public async Task<IEnumerable<Series>> GetSeriesForLibraryIdAsync(int libraryId,
         SeriesIncludes includes = SeriesIncludes.None, CancellationToken ct = default)
@@ -116,6 +130,14 @@ public class SeriesRepository(DataContext context, IMapper mapper) : ISeriesRepo
             .Where(s => s.LibraryId == libraryId)
             .Includes(includes)
             .OrderBy(s => s.SortName.ToLower())
+            .ToListAsync(ct);
+    }
+
+    public async Task<IList<int>> GetSeriesIdsForLibraryIdAsync(int libraryId, CancellationToken ct = default)
+    {
+        return await context.Series
+            .Where(s => s.LibraryId == libraryId)
+            .Select(s => s.Id)
             .ToListAsync(ct);
     }
 
@@ -157,6 +179,13 @@ public class SeriesRepository(DataContext context, IMapper mapper) : ISeriesRepo
             .Include(s => s.Volumes)!
             .ThenInclude(v => v.Chapters)!
             .ThenInclude(c => c.Files)
+
+            .Include(s => s.CoverImageFile)
+            .Include(s => s.Volumes)
+            .ThenInclude(v => v.CoverImageFile)
+            .Include(s => s.Volumes)
+            .ThenInclude(v => v.Chapters)
+            .ThenInclude(c => c.CoverImageFile)
             .AsSplitQuery()
             .OrderBy(s => s.SortName.ToLower());
 #nullable  enable
@@ -200,6 +229,13 @@ public class SeriesRepository(DataContext context, IMapper mapper) : ISeriesRepo
             .Include(s => s.Volumes)
             .ThenInclude(v => v.Chapters)
             .ThenInclude(c => c.Files)
+
+            .Include(s => s.CoverImageFile)
+            .Include(s => s.Volumes)
+            .ThenInclude(v => v.CoverImageFile)
+            .Include(s => s.Volumes)
+            .ThenInclude(v => v.Chapters)
+            .ThenInclude(c => c.CoverImageFile)
             .AsSplitQuery()
             .SingleOrDefaultAsync(ct);
 #nullable  enable
@@ -526,19 +562,13 @@ public class SeriesRepository(DataContext context, IMapper mapper) : ISeriesRepo
 
     public async Task<int[]> GetChapterIdsForSeriesAsync(IList<int> seriesIds, CancellationToken ct = default)
     {
-        var volumes = await context.Volume
-            .Where(v => seriesIds.Contains(v.SeriesId))
-            .Include(v => v.Chapters)
-            .AsSplitQuery()
-            .ToListAsync(ct);
-
-        IList<int> chapterIds = new List<int>();
-        foreach (var v in volumes)
+        var chapterIds = new List<int>();
+        foreach (var batch in seriesIds.Chunk(IdLookupBatchSize))
         {
-            foreach (var c in v.Chapters)
-            {
-                chapterIds.Add(c.Id);
-            }
+            chapterIds.AddRange(await context.Chapter
+                .Where(c => batch.Contains(c.Volume.SeriesId))
+                .Select(c => c.Id)
+                .ToListAsync(ct));
         }
 
         return chapterIds.ToArray();
@@ -625,35 +655,11 @@ public class SeriesRepository(DataContext context, IMapper mapper) : ISeriesRepo
             .ToListAsync(ct);
     }
 
-    /// <summary>
-    /// Returns custom images only
-    /// </summary>
-    /// <remarks>If customOnly, this will not include any volumes/chapters</remarks>
-    /// <returns></returns>
-    public async Task<IList<Series>> GetAllWithCoversInDifferentEncodingAsync(EncodeFormat encodeFormat,
-        bool customOnly = true, CancellationToken ct = default)
-    {
-        var extension = encodeFormat.GetExtension();
-        var prefix = "series{0}".Replace("0", string.Empty); // default: This actually depends on ImageService#GetSeriesFormat
-        var query = context.Series
-            .Where(c => !string.IsNullOrEmpty(c.CoverImage)
-                        && !c.CoverImage.EndsWith(extension)
-                        && (!customOnly || c.CoverImage.StartsWith(prefix)))
-            .AsSplitQuery();
-
-        if (!customOnly)
-        {
-            query = query.Include(s => s.Volumes)
-                .ThenInclude(v => v.Chapters);
-        }
-
-        return await query.ToListAsync(ct);
-    }
-
     public async Task<PagedList<SeriesDto>> GetSeriesDtoForLibraryIdAsync(int userId, UserParams userParams,
-        SeriesFilterV2Dto seriesFilterDto, QueryContext queryContext = QueryContext.None, CancellationToken ct = default)
+        SeriesFilterV2Dto seriesFilterDto, QueryContext queryContext = QueryContext.None,
+        IList<SeriesFilterStatementDto>? restrictions = null, CancellationToken ct = default)
     {
-        var query = await CreateFilteredSearchQueryableV2(userId, seriesFilterDto, queryContext, ct: ct);
+        var query = await CreateFilteredSearchQueryableV2(userId, seriesFilterDto, queryContext, restrictions: restrictions, ct: ct);
 
         var retSeries = query.ProjectToWithProgress<Series, SeriesDto>(mapper, userId);
 
@@ -697,19 +703,11 @@ public class SeriesRepository(DataContext context, IMapper mapper) : ISeriesRepo
             .FirstOrDefaultAsync(ct);
     }
 
-    public Task<PublicationStatus?> GetPublicationStatusAsync(int seriesId, CancellationToken ct = default)
-    {
-        return context.Series
-            .Where(s => s.Id == seriesId)
-            .Select(s => (PublicationStatus?) s.Metadata.PublicationStatus)
-            .FirstOrDefaultAsync(ct);
-    }
-
     public async Task<string?> GetSeriesCoverImageAsync(int seriesId, CancellationToken ct = default)
     {
         return await context.Series
             .Where(s => s.Id == seriesId)
-            .Select(s => s.CoverImage)
+            .Select(s => s.CoverImageFile!.FileName)
             .SingleOrDefaultAsync(ct);
     }
 
@@ -784,13 +782,12 @@ public class SeriesRepository(DataContext context, IMapper mapper) : ISeriesRepo
     }
 
     private async Task<IQueryable<Series>> CreateFilteredSearchQueryableV2(int userId, SeriesFilterV2Dto seriesFilter,
-        QueryContext queryContext, IQueryable<Series>? query = null, CancellationToken ct = default)
+        QueryContext queryContext, IQueryable<Series>? query = null, IList<SeriesFilterStatementDto>? restrictions = null,
+        CancellationToken ct = default)
     {
         var userLibraries = await GetUserLibrariesForFilteredQuery(0, userId, queryContext, ct);
         var allLibraryCount = await context.Library.CountAsync(ct);
         var userRating = await context.AppUser.GetUserAgeRestriction(userId, ct: ct);
-
-
 
         query ??= context.Series
             .AsNoTracking();
@@ -813,6 +810,8 @@ public class SeriesRepository(DataContext context, IMapper mapper) : ISeriesRepo
         query = FilterQueryBuilder.Apply(seriesFilter, query,
             (stmt, q) => BuildFilterGroup(userId, stmt, q));
 
+        query = ApplyRestrictions(userId, restrictions, query);
+
         query = query
             .WhereIf(allLibraryCount != userLibraries.Count && userLibraries.Count > 0, s => userLibraries.Contains(s.LibraryId))
             .RestrictAgainstAgeRestriction(userRating);
@@ -821,6 +820,22 @@ public class SeriesRepository(DataContext context, IMapper mapper) : ISeriesRepo
                 .Sort(userId, seriesFilter.SortOptions)
                 .AsSplitQuery()
                 .ApplyLimit(seriesFilter.LimitTo);
+    }
+
+   private static IQueryable<Series> ApplyRestrictions(int userId, IList<SeriesFilterStatementDto>? restrictions, IQueryable<Series> query)
+    {
+        if (restrictions is not { Count: > 0 }) return query;
+
+        var restrictionFilter = new SeriesFilterV2Dto
+        {
+            Combination = FilterCombination.And,
+            Statements = [.. restrictions],
+        };
+
+        query = ApplyLibraryFilter(restrictionFilter, query);
+
+        return restrictionFilter.Statements
+            .Aggregate(query, (q, stmt) => BuildFilterGroup(userId, stmt, q));
     }
 
     private async Task<IQueryable<Series>> ApplyCollectionFilter(SeriesFilterV2Dto seriesFilter, IQueryable<Series> query,
@@ -988,7 +1003,7 @@ public class SeriesRepository(DataContext context, IMapper mapper) : ISeriesRepo
             SeriesFilterField.Editor => query.HasPeople(true, statement.Comparison, (IList<int>) value, PersonRole.Editor),
             SeriesFilterField.CoverArtist => query.HasPeople(true, statement.Comparison, (IList<int>) value, PersonRole.CoverArtist),
             SeriesFilterField.Letterer => query.HasPeople(true, statement.Comparison, (IList<int>) value, PersonRole.Letterer),
-            SeriesFilterField.Colorist => query.HasPeople(true, statement.Comparison, (IList<int>) value, PersonRole.Inker),
+            SeriesFilterField.Colorist => query.HasPeople(true, statement.Comparison, (IList<int>) value, PersonRole.Colorist),
             SeriesFilterField.Inker => query.HasPeople(true, statement.Comparison, (IList<int>) value, PersonRole.Inker),
             SeriesFilterField.Imprint => query.HasPeople(true, statement.Comparison, (IList<int>) value, PersonRole.Imprint),
             SeriesFilterField.Team => query.HasPeople(true, statement.Comparison, (IList<int>) value, PersonRole.Team),
@@ -1038,11 +1053,14 @@ public class SeriesRepository(DataContext context, IMapper mapper) : ISeriesRepo
         UserParams userParams, CancellationToken ct = default)
     {
         var userLibraries = context.Library.GetUserLibraries(userId);
+        var ageRestriction = await context.AppUser.GetUserAgeRestriction(userId, ct: ct);
 
         var query =  context.AppUserCollection
             .Where(s => s.Id == collectionId)
             .Include(c => c.Items)
-            .SelectMany(c => c.Items.Where(s => userLibraries.Contains(s.LibraryId)))
+            .SelectMany(c => c.Items)
+            .Where(s => userLibraries.Contains(s.LibraryId))
+            .RestrictAgainstAgeRestriction(ageRestriction)
             .OrderBy(s => s.LibraryId)
             .ThenBy(s => s.SortName.ToLower())
             .ProjectToWithProgress<Series, SeriesDto>(mapper, userId)
@@ -1081,22 +1099,6 @@ public class SeriesRepository(DataContext context, IMapper mapper) : ISeriesRepo
             .AsNoTracking()
             .AsSplitQuery()
             .ToListAsync(ct);
-    }
-
-    public async Task<IList<string>> GetAllCoverImagesAsync(CancellationToken ct = default)
-    {
-        return (await context.Series
-            .Select(s => s.CoverImage)
-            .Where(t => !string.IsNullOrEmpty(t))
-            .ToListAsync(ct))!;
-    }
-
-    public async Task<IEnumerable<string>> GetLockedCoverImagesAsync(CancellationToken ct = default)
-    {
-        return (await context.Series
-            .Where(s => s.CoverImageLocked && !string.IsNullOrEmpty(s.CoverImage))
-            .Select(s => s.CoverImage)
-            .ToListAsync(ct))!;
     }
 
     /// <summary>
@@ -1272,31 +1274,33 @@ public class SeriesRepository(DataContext context, IMapper mapper) : ISeriesRepo
     }
 
     /// <summary>
-    /// Every series whose FolderPath or LowestFolderPath equals the folder
+    /// Every series of the library whose FolderPath or LowestFolderPath equals the folder
     /// </summary>
-    public async Task<IList<Series>> GetSeriesByFolderPathAsync(string folder, SeriesIncludes includes = SeriesIncludes.None,
+    public async Task<IList<Series>> GetSeriesByFolderPathAsync(int libraryId, string folder, SeriesIncludes includes = SeriesIncludes.None,
         CancellationToken ct = default)
     {
         var normalized = folder.NormalizePath().TrimEnd('/');
         if (string.IsNullOrEmpty(normalized)) return [];
 
         return await context.Series
+            .Where(s => s.LibraryId == libraryId)
             .Where(s => s.FolderPath == normalized || s.LowestFolderPath == normalized)
             .Includes(includes)
             .ToListAsync(ct);
     }
 
     /// <summary>
-    /// The series whose LowestFolderPath is the deepest folder containing the path (or equal to it). Several when
-    /// they share that folder
+    /// The series of the library whose LowestFolderPath is the deepest folder containing the path (or equal to it).
+    /// Several when they share that folder
     /// </summary>
-    public async Task<IList<Series>> GetSeriesThatContainsLowestFolderPathAsync(string path,
+    public async Task<IList<Series>> GetSeriesThatContainsLowestFolderPathAsync(int libraryId, string path,
         SeriesIncludes includes = SeriesIncludes.None, CancellationToken ct = default)
     {
         var candidates = SelfAndParentFolders(path.NormalizePath().TrimEnd('/'));
         if (candidates.Count == 0) return [];
 
         var matches = await context.Series
+            .Where(s => s.LibraryId == libraryId)
             .Where(s => s.LowestFolderPath != null && candidates.Contains(s.LowestFolderPath))
             .Includes(includes)
             .ToListAsync(ct);
@@ -1348,16 +1352,18 @@ public class SeriesRepository(DataContext context, IMapper mapper) : ISeriesRepo
     /// <param name="withFullIncludes">Defaults to true. This will query against all foreign keys (deep). If false, just the series will come back</param>
     /// <param name="ct"></param>
     /// <returns></returns>
-    public Task<Series?> GetFullSeriesByAnyName(string seriesName, string localizedName, int libraryId,
+    public async Task<Series?> GetFullSeriesByAnyName(string seriesName, string localizedName, int libraryId,
         MangaFormat format, bool withFullIncludes = true, CancellationToken ct = default)
     {
         var query = context.Series
             .Where(s => s.LibraryId == libraryId)
             .Where(s => s.Library.Type == LibraryType.GDS || (s.Format == format && format != MangaFormat.Unknown))
             .WhereSeriesNameMatches(seriesName, localizedName);
+        var isGds = await context.Library.Where(l => l.Id == libraryId).Select(l => l.Type == LibraryType.GDS).SingleOrDefaultAsync(ct);
         if (!withFullIncludes)
         {
-            return query
+            if (!isGds) return await query.SingleOrDefaultAsync(ct);
+            return await query
                 .OrderByDescending(s => s.Library.Type == LibraryType.GDS && s.Format == MangaFormat.Text)
                 .ThenByDescending(s => s.Id)
                 .FirstOrDefaultAsync(ct);
@@ -1394,7 +1400,8 @@ public class SeriesRepository(DataContext context, IMapper mapper) : ISeriesRepo
             .ThenInclude(c => c.Files)
 
             .AsSplitQuery();
-        return query
+        if (!isGds) return await query.SingleOrDefaultAsync(ct);
+        return await query
             .OrderByDescending(s => s.Library.Type == LibraryType.GDS && s.Format == MangaFormat.Text)
             .ThenByDescending(s => s.Id)
             .FirstOrDefaultAsync(ct);
@@ -1441,7 +1448,8 @@ public class SeriesRepository(DataContext context, IMapper mapper) : ISeriesRepo
     {
         List<Series> matches = [];
 
-        var libraryIds = context.AppUser.GetLibraryIdsForUser(userId);
+        // Needs to be in memory as GetLibraryIdsForUser has AsNoTracking (#5005)
+        var libraryIds = await context.AppUser.GetLibraryIdsForUser(userId).ToListAsync(ct);
 
         // Prioritize direct id matches
         var aniListId = dto?.AniListId ?? 0;
@@ -1676,8 +1684,8 @@ public class SeriesRepository(DataContext context, IMapper mapper) : ISeriesRepo
                 VolumeId = c.VolumeId,
                 ChapterId = c.Id,
                 Format = c.Volume.Series.Format,
-                ChapterNumber = c.MinNumber + string.Empty, // default: Refactor this
-                ChapterRange = c.Range, // default: Refactor this
+                ChapterNumber = c.MinNumber + string.Empty, // TODO: Refactor this
+                ChapterRange = c.Range, // TODO: Refactor this
                 IsSpecial = c.IsSpecial,
                 VolumeNumber = c.Volume.MinNumber,
                 ChapterTitle = c.Title,
@@ -1689,7 +1697,7 @@ public class SeriesRepository(DataContext context, IMapper mapper) : ISeriesRepo
     }
 
     public async Task<PagedList<SeriesDto>> GetWantToReadDtosForUserAsync(int userId, UserParams userParams,
-        SeriesFilterV2Dto seriesFilter, CancellationToken ct = default)
+        SeriesFilterV2Dto seriesFilter, IList<SeriesFilterStatementDto>? restrictions = null, CancellationToken ct = default)
     {
         var libraryIds = await context.Library.GetUserLibraries(userId).ToListAsync(ct);
         var seriesIds = await context.AppUser
@@ -1700,7 +1708,7 @@ public class SeriesRepository(DataContext context, IMapper mapper) : ISeriesRepo
             .Distinct()
             .ToListAsync(ct);
 
-        var query = await CreateFilteredSearchQueryableV2(userId, seriesFilter, QueryContext.None, ct: ct);
+        var query = await CreateFilteredSearchQueryableV2(userId, seriesFilter, QueryContext.None, restrictions: restrictions, ct: ct);
 
         // Apply the Want to Read filtering
         query = query.Where(s => seriesIds.Contains(s.Id));
@@ -1768,8 +1776,12 @@ public class SeriesRepository(DataContext context, IMapper mapper) : ISeriesRepo
             .FirstOrDefaultAsync(ct); // Some users may have improperly configured libraries
     }
 
-    public async Task<Series?> MatchSeriesAsync(ExternalSeriesDetailDto externalSeries, CancellationToken ct = default)
+    public async Task<Series?> MatchSeriesAsync(int userId, ExternalSeriesDetailDto externalSeries,
+        CancellationToken ct = default)
     {
+        var userLibraries = context.Library.GetUserLibraries(userId);
+        var ageRestriction = await context.AppUser.GetUserAgeRestriction(userId, ct);
+
         var libraryIds = await context.Library
             .Where(lib => externalSeries.PlusMediaFormat.ConvertToLibraryTypes().Contains(lib.Type))
             .Select(l => l.Id)
@@ -1783,10 +1795,14 @@ public class SeriesRepository(DataContext context, IMapper mapper) : ISeriesRepo
         var aniListWebLink = ScrobblingHelper.CreateUrl(ScrobblingHelper.AniListWeblinkWebsite, externalSeries.AniListId);
         var malWebLink = ScrobblingHelper.CreateUrl(ScrobblingHelper.MalWeblinkWebsite, externalSeries.MALId);
 
+        var userSeries = context.Series
+            .RestrictAgainstAgeRestriction(ageRestriction)
+            .Where(s => userLibraries.Contains(s.LibraryId));
+
         Series? result = null;
         if (!string.IsNullOrEmpty(aniListWebLink) || !string.IsNullOrEmpty(malWebLink))
         {
-            result = await context.Series
+            result = await userSeries
                 .Where(s => !string.IsNullOrEmpty(s.Metadata.WebLinks))
                 .Where(s => libraryIds.Contains(s.Library.Id))
                 .WhereIf(!string.IsNullOrEmpty(aniListWebLink), s => s.Metadata.WebLinks.Contains(aniListWebLink))
@@ -1798,7 +1814,7 @@ public class SeriesRepository(DataContext context, IMapper mapper) : ISeriesRepo
 
         if (result != null) return result;
 
-        return await context.Series
+        return await userSeries
             .Where(s => normalizedNames.Contains(s.NormalizedName) ||
                         normalizedNames.Contains(s.NormalizedLocalizedName))
             .Where(s => libraryIds.Contains(s.Library.Id))
@@ -1874,10 +1890,11 @@ public class SeriesRepository(DataContext context, IMapper mapper) : ISeriesRepo
     }
 
     public async Task<IDictionary<string, IList<SeriesModified>>> GetFolderPathMapAsync(int libraryId,
-        CancellationToken ct = default)
+        int? seriesId = null, CancellationToken ct = default)
     {
         var info = await context.Series
             .Where(s => s.LibraryId == libraryId)
+            .WhereIf(seriesId != null, s => s.Id == seriesId)
             .AsNoTracking()
             .Where(s => s.FolderPath != null)
             .Select(s => new
@@ -1898,14 +1915,16 @@ public class SeriesRepository(DataContext context, IMapper mapper) : ISeriesRepo
 
         var files = await context.MangaFile
             .Where(f => f.Chapter.Volume.Series.LibraryId == libraryId)
-            .Select(f => new { f.Id, f.Chapter.Volume.SeriesId, f.FilePath, f.Bytes, f.FileLastWriteTimeUtc })
+            .WhereIf(seriesId != null, f => f.Chapter.Volume.SeriesId == seriesId)
+            .Select(f => new { f.Id, f.Chapter.Volume.SeriesId, f.FilePath, f.Bytes, f.FileLastWriteTimeUtc, f.Chapter.Range, f.Chapter.IsSpecial })
             .AsNoTracking()
             .ToListAsync(ct);
 
         var filesBySeries = files
             .GroupBy(f => f.SeriesId)
             .ToDictionary(g => g.Key, g => g
-                .Select(f => new KnownFile(f.Id, f.FilePath.NormalizePath(), f.Bytes, f.FileLastWriteTimeUtc))
+                .Select(f => new KnownFile(f.Id, f.FilePath.NormalizePath(), f.Bytes, f.FileLastWriteTimeUtc,
+                    KnownFile.IsSortedBySiblings(f.Range, f.IsSpecial)))
                 .GroupBy(f => ParentFolder(f.Path))
                 .ToDictionary(folder => folder.Key, IReadOnlyList<KnownFile> (folder) => folder.ToList()));
 
@@ -2069,5 +2088,28 @@ public class SeriesRepository(DataContext context, IMapper mapper) : ISeriesRepo
             .FirstOrDefaultAsync(cancellationToken: ct);
 
         return result is { AllSpecial: true } ? result.Count : null;
+    }
+
+    public async Task<int> GetNonSpecialChapterCountAsync(int seriesId, CancellationToken ct = default)
+    {
+        return await context.Chapter
+            .Where(c => c.Volume.SeriesId == seriesId && c.Volume.MaxNumber != ParserConstants.SpecialVolumeNumber)
+            .CountAsync(ct);
+    }
+
+    public async Task<ColorScapeDto?> GetColorScapeAsync(int seriesId, CancellationToken ct = default)
+    {
+        return await context.Series
+            .Where(s => s.Id == seriesId && s.CoverImageFile != null)
+            .Select(s => new ColorScapeDto(s.CoverImageFile!.PrimaryColor, s.CoverImageFile.SecondaryColor))
+            .FirstOrDefaultAsync(ct);
+    }
+
+    public Task<List<KoboReviewDto>> GetKoboExternalReviewsAsync(int seriesId, CancellationToken ct = default)
+    {
+        return context.ExternalReview
+            .Where(r => r.SeriesId == seriesId)
+            .ProjectTo<KoboReviewDto>(mapper.ConfigurationProvider)
+            .ToListAsync(ct);
     }
 }

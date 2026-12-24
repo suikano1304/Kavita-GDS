@@ -29,9 +29,13 @@ namespace Kavita.Services.Tests.Helpers;
 
 public class ScannerHelper
 {
+    private static readonly string ScanTestsDirectory = Path.Join(Directory.GetCurrentDirectory(), "../../../Test Data/ScannerService/ScanTests");
+    private static readonly Lazy<bool> ScanTestsCleared = new(ClearScanTestsDirectory);
+
     private readonly IUnitOfWork _unitOfWork;
     private readonly ITestOutputHelper _testOutputHelper;
-    private readonly string _testDirectory = Path.Join(Directory.GetCurrentDirectory(), "../../../Test Data/ScannerService/ScanTests");
+    // Test classes run in parallel and some share a test case, so each helper gets its own folder
+    private readonly string _testDirectory = Path.Join(ScanTestsDirectory, Guid.NewGuid().ToString("N")[..8]);
     private readonly string _testcasesDirectory = Path.Join(Directory.GetCurrentDirectory(), "../../../Test Data/ScannerService/TestCases");
     private readonly string _imagePath = Path.Join(Directory.GetCurrentDirectory(), "../../../Test Data/ScannerService/1x1.png");
     private static readonly string[] ComicInfoExtensions = [".cbz", ".cbr", ".zip", ".rar"];
@@ -43,6 +47,17 @@ public class ScannerHelper
     {
         _unitOfWork = unitOfWork;
         _testOutputHelper = testOutputHelper;
+        _ = ScanTestsCleared.Value;
+    }
+
+    private static bool ClearScanTestsDirectory()
+    {
+        if (Directory.Exists(ScanTestsDirectory))
+        {
+            Directory.Delete(ScanTestsDirectory, true);
+        }
+
+        return true;
     }
 
     public async Task<Library> GenerateScannerData(string testcase, Dictionary<string, ComicInfo>? comicInfos = null)
@@ -63,15 +78,19 @@ public class ScannerHelper
     {
         var (publisher, type) = SplitPublisherAndLibraryType(testCase);
 
+        // Admin is needed for generating collections/reading lists
+        var admin = await _unitOfWork.UserRepository.GetUserByUsernameAsync("admin");
+        if (admin == null)
+        {
+            admin = new AppUserBuilder("admin", "admin@kavita.com", Defaults.DefaultThemes[0]).Build();
+            _unitOfWork.UserRepository.Add(admin);
+        }
+
         var library = new LibraryBuilder(publisher, type)
             .WithFolders([new FolderPath() {Path = testPath}])
+            .WithAppUser(admin)
             .Build();
 
-        var admin = new AppUserBuilder("admin", "admin@kavita.com", Defaults.DefaultThemes[0])
-            .WithLibrary(library)
-            .Build();
-
-        _unitOfWork.UserRepository.Add(admin); // Admin is needed for generating collections/reading lists
         _unitOfWork.LibraryRepository.Add(library);
         await _unitOfWork.CommitAsync();
 
@@ -117,9 +136,9 @@ public class ScannerHelper
         eventHub ??= Substitute.For<IEventHub>();
 
         var archiveService = new ArchiveService(Substitute.For<ILogger<ArchiveService>>(), ds,
-            Substitute.For<IImageService>(), Substitute.For<IMediaErrorService>());
+            Substitute.For<IMediaErrorService>());
         var readingItemService = new ReadingItemService(archiveService, Substitute.For<IBookService>(),
-            Substitute.For<IImageService>(), ds, Substitute.For<ILogger<ReadingItemService>>());
+            ds, Substitute.For<ILogger<ReadingItemService>>());
 
 
 
@@ -145,8 +164,7 @@ public class ScannerHelper
         var scanner = new ScannerService(_unitOfWork, Substitute.For<ILogger<ScannerService>>(),
             Substitute.For<IMetadataService>(),
             Substitute.For<ICacheService>(), eventHub, ds,
-            wrapScanReader?.Invoke(readingItemService) ?? readingItemService, scopeFactory, Substitute.For<IWordCountAnalyzerService>(),
-            CreateMapper());
+            wrapScanReader?.Invoke(readingItemService) ?? readingItemService, scopeFactory, CreateMapper());
         return scanner;
     }
 

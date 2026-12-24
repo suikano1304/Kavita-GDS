@@ -1,5 +1,6 @@
 ﻿using System;
 using System.Collections.Generic;
+using Kavita.Common.Extensions;
 using Kavita.Models.Entities.Enums;
 using Kavita.Models.Entities.Interfaces;
 using Kavita.Models.Entities.Metadata;
@@ -9,7 +10,7 @@ using Kavita.Models.Parser;
 
 namespace Kavita.Models.Entities;
 
-public class Series : IEntityDate, IHasReadTimeEstimate, IHasCoverImage, IHasMetadataIds
+public class Series : IEntityDate, IHasReadTimeEstimate, IHasMetadataIds, IGdsCover
 {
     public int Id { get; set; }
     /// <summary>
@@ -62,7 +63,10 @@ public class Series : IEntityDate, IHasReadTimeEstimate, IHasCoverImage, IHasMet
     /// Absolute path to the (managed) image file
     /// </summary>
     /// <remarks>The file is managed internally to Kavita's APPDIR</remarks>
+    [Obsolete("Use CoverImageFile")]
     public string? CoverImage { get; set; }
+    public int? CoverImageFileId { get; set; }
+    public ImageFile? CoverImageFile { get; set; }
     /// <summary>
     /// Denotes if the CoverImage has been overridden by the user. If so, it will not be updated during normal scan operations.
     /// </summary>
@@ -74,13 +78,11 @@ public class Series : IEntityDate, IHasReadTimeEstimate, IHasCoverImage, IHasMet
     /// <summary>
     /// Highest path (that is under library root) that contains the series.
     /// </summary>
-    /// <remarks><see cref="Services.Tasks.Scanner.Parser.Parser.NormalizePath"/> must be used before setting</remarks>
-    public string? FolderPath { get; set; }
+    public string? FolderPath { get; set => field = value?.NormalizePath(); }
     /// <summary>
     /// Lowest path (that is under library root) that contains all files for the series.
     /// </summary>
-    /// <remarks><see cref="Services.Tasks.Scanner.Parser.Parser.NormalizePath"/> must be used before setting</remarks>
-    public string? LowestFolderPath { get; set; }
+    public string? LowestFolderPath { get; set => field = value?.NormalizePath(); }
     /// <summary>
     /// Last time the folder was scanned
     /// </summary>
@@ -92,6 +94,7 @@ public class Series : IEntityDate, IHasReadTimeEstimate, IHasCoverImage, IHasMet
     /// <summary>
     /// GDS-only filesystem fingerprint used to skip DB-heavy processing when enumerated content and sidecars are unchanged.
     /// </summary>
+    [Kavita.Models.Attributes.ExportScrub(Kavita.Models.Entities.Enums.ExportScrubKind.Fingerprint)]
     public string? GdsScanFingerprint { get; set; }
     public int GdsScanFingerprintVersion { get; set; }
     /// <summary>
@@ -99,7 +102,9 @@ public class Series : IEntityDate, IHasReadTimeEstimate, IHasCoverImage, IHasMet
     /// </summary>
     public MangaFormat Format { get; set; } = MangaFormat.Unknown;
 
+    [Obsolete("Use CoverImageFile")]
     public string PrimaryColor { get; set; } = string.Empty;
+    [Obsolete("Use CoverImageFile")]
     public string SecondaryColor { get; set; } = string.Empty;
 
     public bool SortNameLocked { get; set; }
@@ -207,12 +212,6 @@ public class Series : IEntityDate, IHasReadTimeEstimate, IHasCoverImage, IHasMet
                 || NormalizedLocalizedName.Equals(key.NormalizedName)
                 || NormalizedOriginalName.Equals(key.NormalizedName))
                && (Format == key.Format || Format == MangaFormat.Unknown);
-    }
-
-    public void ResetColorScape()
-    {
-        PrimaryColor = string.Empty;
-        SecondaryColor = string.Empty;
     }
 
     /// <summary>

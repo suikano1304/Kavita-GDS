@@ -13,6 +13,7 @@ public sealed record ServerSettingDto
     public string TaskBackup { get; set; } = default!;
     public string TaskCleanup { get; set; } = default!;
     public string TaskCblSync { get; set; } = default!;
+    public string TaskCompositeCovers { get; set; } = default!;
     /// <summary>
     /// Logging level for server. Managed in appsettings.json.
     /// </summary>
@@ -58,7 +59,8 @@ public sealed record ServerSettingDto
     /// <summary>
     /// The amount of Backups before cleanup
     /// </summary>
-    /// <remarks>Value should be between 1 and 30</remarks>
+    /// <remarks>Value should be between 1 and 50</remarks>
+    [Range(1, 50)]
     public int TotalBackups { get; set; } = 30;
     /// <summary>
     /// If Kavita should watch the library folders and process changes
@@ -67,7 +69,8 @@ public sealed record ServerSettingDto
     /// <summary>
     /// Total number of days worth of logs to keep at a given time.
     /// </summary>
-    /// <remarks>Value should be between 1 and 30</remarks>
+    /// <remarks>Value should be between 1 and 50</remarks>
+    [Range(1, 50)]
     public int TotalLogs { get; set; }
     /// <summary>
     /// The Host name (ie Reverse proxy domain name) for the server
@@ -103,6 +106,14 @@ public sealed record ServerSettingDto
     /// OIDC Configuration
     /// </summary>
     public OidcConfigDto OidcConfig { get; set; }
+    /// <summary>
+    /// Is KoboSync enabled on this server
+    /// </summary>
+    public bool EnableKobo { get; set; }
+    /// <summary>
+    /// Is kepub conversion enabled. Read only here, saved through settings/kepubify
+    /// </summary>
+    public bool EnableKepubify { get; set; }
 
     /// <summary>
     /// The Date Kavita was first installed

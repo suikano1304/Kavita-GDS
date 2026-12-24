@@ -1,3 +1,4 @@
+using Kavita.Models.Images;
 using System;
 using System.Collections.Generic;
 using System.IO;
@@ -464,7 +465,32 @@ public class ImageService(ILogger<ImageService> logger, IDirectoryService direct
             var (width, height) = size.GetDimensions();
             var svg = BuildTitleCoverSvg(title, subtitle, width, height);
 
-            using var stream = new MemoryStream(Encoding.UTF8.GetBytes(svg));
+            // Keep libvips untrusted loaders disabled. Rasterize only our own
+            // escaped template through the packaged renderer on Linux.
+            using var stream = new MemoryStream();
+            if (OperatingSystem.IsLinux() && File.Exists("/usr/bin/rsvg-convert"))
+            {
+                using var render = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
+                {
+                    FileName = "/usr/bin/rsvg-convert", UseShellExecute = false,
+                    RedirectStandardInput = true, RedirectStandardOutput = true
+                }) ?? throw new IOException("Cannot start title renderer");
+                using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+                using var registration = timeout.Token.Register(() =>
+                {
+                    try { render.Kill(); } catch (InvalidOperationException) { }
+                });
+                render.StandardInput.Write(svg);
+                render.StandardInput.Close();
+                render.StandardOutput.BaseStream.CopyTo(stream);
+                render.WaitForExit();
+                if (render.ExitCode != 0) throw new IOException("Title renderer failed");
+            }
+            else
+            {
+                stream.Write(Encoding.UTF8.GetBytes(svg));
+            }
+            stream.Position = 0;
             return WriteCoverThumbnail(stream, fileName, targetDirectory, encodeFormat, size);
         }
         catch (Exception ex)
@@ -797,7 +823,7 @@ public class ImageService(ILogger<ImageService> logger, IDirectoryService direct
         image.WriteToFile(dest);
     }
 
-    public void UpdateColorScape(IHasCoverImage entity)
+    public void UpdateColorScape(IGdsCover entity)
     {
         var colors = CalculateColorScape(
             directoryService.FileSystem.Path.Join(directoryService.CoverImageDirectory, entity.CoverImage));

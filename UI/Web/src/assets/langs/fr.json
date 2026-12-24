@@ -8,9 +8,6 @@
         "oidc": "Connexion OpenID"
     },
     "dashboard": {
-        "no-libraries": "Aucune bibliothèque n'est encore configurée. Créez-en dans",
-        "server-settings-link": "Paramètres du serveur",
-        "not-granted": "Vous n'avez accès à aucune bibliothèque.",
         "on-deck-title": "Continuer à lire",
         "recently-updated-title": "Séries récemment mises à jour",
         "recently-added-title": "Séries récemment ajoutées",
@@ -128,7 +125,9 @@
         "embed-progress-indicator-label": "Indicateur intégré de progression",
         "embed-progress-indicator-tooltip": "Indicateur intégré de progression dans le Titre",
         "include-continue-from-label": "Inclure Continuer à partir de",
-        "include-continue-from-tooltip": "Insère un élément \"Continuer depuis X\" dans les champs OPDS pour éviter d'avoir à chercher votre dernier point de lecture (simule le bouton \"Reprendre\" de Kavita)"
+        "include-continue-from-tooltip": "Insère un élément \"Continuer depuis X\" dans les champs OPDS pour éviter d'avoir à chercher votre dernier point de lecture (simule le bouton \"Reprendre\" de Kavita)",
+        "ondeck-progress-days-label": "Dernière progression sur le pont (jours)",
+        "ondeck-update-days-label": "On Deck  dernier chapitre ajouté (jours)"
     },
     "user-holds": {
         "title": "Séries en attente de synchronisation",
@@ -291,7 +290,6 @@
         "type-header": "Type",
         "name-header": "Nom",
         "cancel": "{{common.cancel}}",
-        "share": "Partager",
         "help": "{{common.help}}"
     },
     "library-access-modal": {
@@ -339,7 +337,7 @@
         "volume-missing": "{{series}} : Volume {{volume}} est manquant dans Kavita ou votre compte n'a pas les permissions nécessaires. Tous les éléments ayant ce numéro de volume seront ignorés.",
         "all-chapter-missing": "Il n'est pas possible de faire correspondre tous les chapitres à ceux de Kavita.",
         "invalid-file": "Le fichier est corrompu ou ne correspond pas aux étiquettes/spécifications attendues.",
-        "success": "{{series} volume {{volume} chapitre {{chapter}} recensé avec succès."
+        "success": "{{series}} volume {{volume}}chapitre {{chapter}} associé avec succès."
     },
     "time-duration-pipe": {
         "hours": "{{value}} heures",
@@ -666,17 +664,8 @@
         "last-scanned-label": "Dernière analyse :",
         "type-label": "Type",
         "type-tooltip": "Le type de bibliothèque détermine la manière dont les noms de fichiers sont analysés et si l'interface utilisateur affiche des chapitres (Manga) ou des numéros (Bandes dessinées). Consultez le wiki pour plus de détails sur les différences entre les types de bibliothèques.",
-        "kavitaplus-eligible-label": "Eligible à Kavita+",
-        "kavitaplus-eligible-tooltip": "Prise en charge des fonctions de métadonnées ou de scrobbling de Kavita+",
         "folder-description": "Ajouter des dossier dans votre bibliothèque",
         "browse": "Rechercher des dossiers multimédias",
-        "help-us-part-1": "Aidez-nous en suivant ",
-        "help-us-part-2": "notre guide",
-        "help-us-part-3": "pour nommer et organiser vos médias.",
-        "naming-conventions-part-1": "Kavita a ",
-        "naming-conventions-part-2": "dossier requis.",
-        "naming-conventions-part-3": "Vérifiez ce lien pour vous assurer que vous suivez, sinon les fichiers risquent de ne pas apparaître dans l'analyse.",
-        "cover-description": "Les icônes des bibliothèques personnalisées sont optionnelles",
         "cover-description-extra": "L'image de la librairie ne doit pas être trop grande. Utilisez une petit image de 32x32 pixels. Kavita ne vérifie pas la taille.",
         "manage-collection-label": "Gérer les collections",
         "manage-collection-tooltip": "Est-ce que Kavita doit créer des collections à partir des étiquettes SeriesGroup trouvés à l'intérieur des fichiers ComicInfo.xml",
@@ -684,8 +673,6 @@
         "manage-reading-list-tooltip": "Est-ce que Kavita doit créer des listes de lecture à partir des étiquettes StoryArc/StoryArcNumber et AlternativeSeries/AlternativeCount trouvés à l'intérieur des fichiers ComicInfo.xml",
         "allow-scrobbling-label": "Autoriser le suivi d'activité (Scrobbling)",
         "allow-scrobbling-tooltip": "Est-ce que Kavita doit suivre l'activité des événements de lecture, du statut à lire, les notes et les avis vers les fournisseurs configurés. Cela ne se produira que si le serveur dispose d'un abonnement Kavita+ actif.",
-        "folder-watching-label": "Surveillance de dossiers",
-        "folder-watching-tooltip": "Surcharger la surveillance des dossiers par le serveur pour cette bibliothèque. Si désactivé, la surveillance des dossiers ne sera pas exécutée pour les dossiers de cette bibliothèque.",
         "include-in-dashboard-label": "Inclure dans le tableau de bord",
         "include-in-dashboard-tooltip": "Les séries de la bibliothèque doivent-elles être incluses sur le tableau de bord. Cela affecte tous les flux, comme On Deck, Récemment mis à jour, Récemment ajouté ou tout ajout personnalisé.",
         "include-in-search-label": "Inclure dans la recherche",
@@ -707,13 +694,13 @@
         "enable-metadata-tooltip": "Permet à Kavita de lire les fichiers de métadonnées. Ceux-ci remplacent l'analyse des noms de fichiers.",
         "remove-prefix-for-sortname-label": "Supprimer les préfixes communs pour le tri des noms",
         "remove-prefix-for-sortname-tooltip": "Kavita supprimera les préfixes courants tels que \"Le\" et \"Un\" des titres pour le tri des noms. Ne remplace pas les métadonnées définies.",
-        "files-at-root-warning": "Un ou plusieurs dossiers contiennent des fichiers à la racine. Kavita ne supporte pas cela.",
         "inherit-web-links-label": "Hériter des liens Web du premier chapitre",
         "inherit-web-links-tooltip": "Les séries doivent-elles hériter des liens Web de leur premier chapitre",
         "default-language-label": "Langage par défaut",
         "default-language-tooltip": "Langage par défaut si absent des métadonnées",
         "metadata-provider-label": "Fournisseur de métadonnées",
-        "metadata-provider-tooltip": "Sélectionnez la source à partir de laquelle Kavita récupère les métadonnées."
+        "metadata-provider-tooltip": "Sélectionnez la source à partir de laquelle Kavita récupère les métadonnées.",
+        "watch-status-label": "Statut"
     },
     "file-type-group-pipe": {
         "archive": "Archive",
@@ -912,13 +899,7 @@
         "open-external": "Ouvrir à l'extérieur"
     },
     "manage-media-issues": {
-        "description-part-1": "Ce tableau contient des problèmes détectés lors de l'analyse ou de la lecture de vos médias. Vous pouvez l'effacer à tout moment et utiliser Library (Force) Scan pour effectuer l'analyse. Une liste des erreurs les plus courantes et de leur signification est disponible sur le ",
-        "description-part-2": "wiki.",
         "filter-label": "{{common.filter}}",
-        "clear-alerts": "Supprimer les alertes",
-        "file-header": "Fichier",
-        "comment-header": "Commentaire",
-        "created-header": "Créé",
         "no-data": "{{common.no-data}}"
     },
     "manage-email-settings": {
@@ -990,7 +971,6 @@
         "encode-as-description-part-1": "WebP/AVIF peut réduire considérablement l'espace requis pour les fichiers. WebP/AVIF n'est pas pris en charge sur tous les navigateurs ou versions. Pour savoir si ces paramètres sont appropriés à votre configuration, visitez ",
         "encode-as-description-part-2": "Puis-je utiliser WebP ?",
         "encode-as-description-part-3": "Puis-je utiliser AVIF ?",
-        "encode-as-warning": "Vous ne pouvez pas reconvertir en PNG une fois que vous êtes passé à WebP/AVIF. Vous devrez actualiser les couvertures de vos bibliothèques pour régénérer toutes les couvertures. Les marque-pages et les favicons ne peuvent pas être convertis.",
         "media-warning": "Vous devez déclencher la tâche de conversion des médias dans l'onglet Tâches après l'enregistrement.",
         "encode-as-label": "Enregistrer le média sous",
         "encode-as-tooltip": "Tous les médias gérés par Kavita (couvertures, marque-pages, favicons) seront encodés avec ce type.",
@@ -1116,9 +1096,6 @@
         "bust-cache-task": "Supprimer le cache",
         "bust-cache-task-desc": "Nettoie le cache de Kavita+ - ne doit être utilisé que lors du débogage de mauvaises correspondances.",
         "bust-cache-task-success": "Cache de Kavita+ nettoyé",
-        "bust-locale-task": "Nettoyer le cache local",
-        "bust-locale-task-desc": "Détruit le cache local. Cela peut résoudre les problèmes liés aux chaînes de caractères qui ne s'affichent pas correctement après une mise à jour.",
-        "bust-locale-task-success": "Cache local nettoyé",
         "clear-reading-cache-task": "Effacer le cache de lecture",
         "clear-reading-cache-task-desc": "Efface les fichiers mis en cache pour la lecture. Utile lorsque vous venez de mettre à jour un fichier que vous étiez en train de lire au cours des dernières 24 heures.",
         "clear-reading-cache-task-success": "Le cache a été effacé",
@@ -1316,19 +1293,8 @@
     },
     "events-widget": {
         "title-alt": "Activité",
-        "dismiss-all": "Rejeter tout",
-        "update-available": "Mise à jour disponible",
-        "downloading-item": "Téléchargement de {{item}}",
-        "more-info": "Cliquez pour plus d'informations",
-        "close": "{{common.close}}",
-        "users-online-count": "{{num}} Utilisateurs en ligne",
-        "active-events-title": "Événements actifs :",
-        "no-data": "Il ne se passe pas grand-chose ici",
-        "left-to-process": "Reste à traiter : {{leftToProcess}} / {{totalToProcess}}",
-        "download-in-queue": "{{num}} téléchargements dans la file d'attente",
         "reading-now": "{{num}} en cours de lecture",
-        "downloads-active": "{{count}} téléchargement(s) en cours",
-        "not-connected": "Non connecté, essayez d'actualiser"
+        "filter-all-label": "Tout"
     },
     "shortcuts-modal": {
         "title": "Raccourcis clavier",
@@ -1481,9 +1447,7 @@
     },
     "infinite-scroller": {
         "continuous-reading-prev-chapter-alt": "Faire défiler vers le haut pour passer au chapitre précédent",
-        "continuous-reading-prev-chapter": "Chapitre précédent",
-        "continuous-reading-next-chapter-alt": "Faire défiler vers le haut pour passer au chapitre suivant",
-        "continuous-reading-next-chapter": "Chapitre suivant"
+        "continuous-reading-prev-chapter": "Chapitre précédent"
     },
     "manga-reader": {
         "back": "Retour",
@@ -1888,15 +1852,12 @@
         "description": "Vous pouvez personnaliser différents aspects de Kavita en réorganisant, en modifiant la visibilité et en liant des filtres intelligents/sources externes à votre page d'accueil ou à votre navigation latérale."
     },
     "customize-dashboard-streams": {
-        "no-data": "Tous les filtres intelligents ont été ajoutés au tableau de bord ou aucun n'a encore été créé.",
         "add": "{{common.add}}",
         "filter": "{{common.filter}}",
         "clear": "{{common.clear}}",
         "smart-filter-title": "{{tabs.smart-filters-tab}}"
     },
     "customize-sidenav-streams": {
-        "no-data": "Tous les filtres intelligents ont été ajoutés à la barre de navigation latérale ou aucun n'a encore été créé.",
-        "no-data-external-source": "Toutes les sources externes ont été ajoutées à la barre de navigation latérale ou aucune n'a encore été créée.",
         "add": "{{common.add}}",
         "filter": "{{common.filter}}",
         "clear": "{{common.clear}}",
@@ -1929,18 +1890,6 @@
         "name-label": "Nom",
         "entity-type-label": "Type d'entité",
         "no-content": "Ce filtre intelligent ne donne aucun résultat sur le tableau de bord"
-    },
-    "edit-external-source-item": {
-        "not-unique": "Une source externe existe avec cet hôte. Assurez-vous qu'il n'y a pas de doublons",
-        "title": "Nouvelle source externe",
-        "host-label": "Hôte",
-        "name-label": "Nom",
-        "api-key-label": "Clé API",
-        "save": "{{common.save}}",
-        "edit": "{{common.edit}}",
-        "cancel": "{{common.cancel}}",
-        "delete": "{{common.delete}}",
-        "api-key-tooltip": "La connexion automatique n'est pas requise lorsque l'hôte utilise l'OIDC"
     },
     "stream-pipe": {
         "on-deck": "{{dashboard.on-deck-title}}",
@@ -2064,7 +2013,6 @@
         "load-next-chapter": "Prochain(e) {{entity}} chargé(e)",
         "load-prev-chapter": "Précédent(e) {{entity}} chargé(e)",
         "account-registration-complete": "Enregistrement du compte terminé",
-        "account-migration-complete": "Migration des comptes terminée",
         "password-reset": "Réinitialiser le mot de passe",
         "password-updated": "Le mot de passe a été mis à jour",
         "forced-scan-queued": "Une recherche forcée a été lancée pour {{name}}",
@@ -3105,7 +3053,8 @@
         "cancel": "{{common.cancel}}",
         "close": "{{common.close}}",
         "save": "{{common.save}}",
-        "never": "Jamais"
+        "never": "Jamais",
+        "duplicate-name-validation": "Le nom de la clé d'authentification doit être unique"
     },
     "server-activity": {
         "no-data": "Rien à voir ici"
@@ -3133,7 +3082,7 @@
         "k+-badge": "K+ Abonné"
     },
     "reread-modal": {
-        "title": "Relecture",
+        "title": "Relire",
         "description-full-read": "Vous avez déjà terminé {{name}} ! Souhaitez-vous recommencer ?",
         "description-time-passed": "Cela fait {{days}} jours que vous n'avez pas lu {{name}}, besoin d'un rappel ?",
         "continue": "Reprenez là où vous vous étiez arrêté",
@@ -3148,7 +3097,6 @@
         "no-data": "{{common.no-data}}"
     },
     "profile-review-list": {
-        "no-data": "Aucun avis ou ils ne sont pas partagés",
         "filter-label": "Filtrer par Série",
         "clear-rating-alt": "Réinitialiser le filtre par Note"
     },
@@ -3168,18 +3116,6 @@
         "ratings-label": "Notes",
         "ratings-tooltip": "Notes : {{count}}"
     },
-    "client-device-card": {
-        "auth-type-label": "Type d'Authentification",
-        "browser-label": "Navigateur",
-        "platform-label": "{{manage-devices.platform-label}}",
-        "screen-label": "Ecran",
-        "version-label": "Version de l'application",
-        "first-seen-label": "Première fois",
-        "last-seen-label": "Dernière fois",
-        "active": "Actif",
-        "save": "{{common.save}}",
-        "local": "Local"
-    },
     "most-active-users": {
         "title": "Lecteurs les plus actifs",
         "no-data": "Pas d'activité de lecture pour cette période"
@@ -3196,12 +3132,12 @@
         "combo": "{{hour}}h {{min}}mn"
     },
     "reading-progress-status-pipe": {
-        "no-progress": "Lu",
-        "no-progress-incognito": "Lu incognito",
+        "no-progress": "Lire",
+        "no-progress-incognito": "Lecture incognito",
         "progress": "Continuer",
         "progress-incognito": "Continuer incognito",
-        "full-read": "(Re)Lecture",
-        "full-read-incognito": "Lecture incognito"
+        "full-read": "Relire",
+        "full-read-incognito": "Lu incognito"
     },
     "profile-image": {
         "edit-image-alt": "Editer l'image",
@@ -4403,5 +4339,8 @@
         "excluded-libraries-tooltip": "Bibliothèques à éviter",
         "queued-title": "Relance mise en file d'attente",
         "queued-description": "Le traitement débutera sous peu ; veuillez faire preuve de patience."
+    },
+    "upcoming-task-name-pipe": {
+        "cleanup": "Nettoyage"
     }
 }

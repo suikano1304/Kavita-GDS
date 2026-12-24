@@ -6,8 +6,10 @@ using Kavita.Common.Helpers;
 using Kavita.Models.DTOs.Filtering.v2.Requests;
 using Kavita.Models.DTOs.Person;
 using Kavita.Models.DTOs.ReadingLists;
+using Kavita.Models.DTOs.Theme;
 using Kavita.Models.Entities;
 using Kavita.Models.Entities.Enums;
+using Kavita.Models.Entities.Enums.ReadingList;
 using Kavita.Models.Entities.ReadingLists;
 
 namespace Kavita.API.Repositories;
@@ -19,6 +21,7 @@ public enum ReadingListIncludes
     Items = 1 << 1,
     ItemChapter = 1 << 2,
     Tags = 1 << 3,
+    CoverImageFile = 1 << 4,
 }
 
 public interface IReadingListRepository
@@ -28,27 +31,36 @@ public interface IReadingListRepository
     void BulkRemove(IEnumerable<ReadingListItem> items);
     void Update(ReadingList list);
 
+    Task<List<ReadingList>> GetReadingListsForUserAsync(int userId, bool includePromoted, ReadingListIncludes includes = ReadingListIncludes.None, CancellationToken ct = default);
     Task<PagedList<ReadingListDto>> GetReadingListDtosForUserAsync(int userId, bool includePromoted, UserParams userParams, bool sortByLastModified = true, CancellationToken ct = default);
     Task<ReadingList?> GetReadingListByIdAsync(int readingListId, ReadingListIncludes includes = ReadingListIncludes.None, CancellationToken ct = default);
     Task<IList<ReadingListItemDto>> GetReadingListItemDtosByIdAsync(int readingListId, int userId, UserParams? userParams = null, CancellationToken ct = default);
     Task<ReadingListDto?> GetReadingListDtoByIdAsync(int readingListId, int userId, CancellationToken ct = default);
     Task<ReadingListDto?> GetReadingListDtoByTitleAsync(int userId, string title, CancellationToken ct = default);
     Task<IEnumerable<ReadingListItem>> GetReadingListItemsByIdAsync(int readingListId, CancellationToken ct = default);
+    Task<IList<int>> GetReadingListChapterIdsAsync(int readingListId, int userId, CancellationToken ct = default);
     Task<IEnumerable<ReadingListDto>> GetReadingListDtosForSeriesAndUserAsync(int userId, int seriesId,
         bool includePromoted, CancellationToken ct = default);
     Task<IEnumerable<ReadingListDto>> GetReadingListDtosForChapterAndUserAsync(int userId, int chapterId,
         bool includePromoted, CancellationToken ct = default);
-    Task<IList<string>> GetRandomCoverImagesAsync(int readingListId, CancellationToken ct = default);
-    Task<IList<string>> GetAllCoverImagesAsync(CancellationToken ct = default);
+    /// <summary>
+    /// Cover rows of the list's chapters, untracked. Items with no cover are left out
+    /// </summary>
+    Task<IList<ImageFile>> GetItemCoverFilesAsync(int readingListId, CancellationToken ct = default);
+    /// <summary>
+    /// Unlocked reading lists with no cover row and at least one chapter with a cover, plus, unless
+    /// <paramref name="onlyMissing"/>, those whose cover Kavita built
+    /// </summary>
+    Task<IList<int>> GetCompositeCoverIdsAsync(bool onlyMissing, CancellationToken ct = default);
+    Task<string?> GetCoverImageAsync(int collectionTagId, CancellationToken ct = default);
     Task<bool> ReadingListExists(string name, int? readingListId = null, CancellationToken ct = default);
-    IEnumerable<PersonDto> GetReadingListPeopleAsync(int readingListId, PersonRole role, CancellationToken ct = default);
-    Task<ReadingListCast> GetReadingListAllPeopleAsync(int readingListId, CancellationToken ct = default);
-    Task<IList<ReadingList>> GetAllWithCoversInDifferentEncoding(EncodeFormat encodeFormat, CancellationToken ct = default);
+    Task<IList<PersonDto>> GetReadingListPeopleAsync(int readingListId, int userId, PersonRole role, CancellationToken ct = default);
+    Task<ReadingListCast> GetReadingListAllPeopleAsync(int readingListId, int userId, CancellationToken ct = default);
     Task<int> RemoveReadingListsWithoutSeries(CancellationToken ct = default);
     Task<ReadingList?> GetReadingListByTitleAsync(string name, int userId, ReadingListIncludes includes = ReadingListIncludes.Items, CancellationToken ct = default);
     Task<IEnumerable<ReadingList>> GetReadingListsByIds(IList<int> ids, ReadingListIncludes includes = ReadingListIncludes.Items, CancellationToken ct = default);
     Task<IEnumerable<ReadingList>> GetReadingListsBySeriesId(int seriesId, ReadingListIncludes includes = ReadingListIncludes.Items, CancellationToken ct = default);
-    Task<ReadingListInfoDto?> GetReadingListInfoAsync(int readingListId, CancellationToken ct = default);
+    Task<ReadingListInfoDto?> GetReadingListInfoAsync(int readingListId, int userId, CancellationToken ct = default);
     Task<bool> AnyUserReadingProgressAsync(int readingListId, int userId, CancellationToken ct = default);
     Task<ReadingListItemDto?> GetContinueReadingPoint(int readingListId, int userId, CancellationToken ct = default, bool useRecommendationThreshold = false);
     Task<int> GetReadingListItemCountAsync(int readingListId, int userId, CancellationToken ct = default);
@@ -61,5 +73,10 @@ public interface IReadingListRepository
 
     Task<List<ReadingListTagDto>> GetAllReadingListTagDtosAsync(int userId, CancellationToken ct = default);
     Task<PagedList<ReadingListDto>> GetBrowseReadingListDtos(int userId, ReadingListFilterDto filter, UserParams userParams, CancellationToken ct = default);
-    Task<ReadingList?> GetReadingListBySourcePathStemAsync(string sourcePathStem, int userId, ReadingListIncludes includes = ReadingListIncludes.Items, CancellationToken ct = default);
+    Task<ReadingList?> GetReadingListBySourcePathStemAsync(string sourcePathStem, int userId, ReadingListProvider provider, ReadingListIncludes includes = ReadingListIncludes.Items, CancellationToken ct = default);
+    /// <summary>
+    /// Finds a remote (Url provider) list by its full source: the repo path when given, otherwise the download URL
+    /// </summary>
+    Task<ReadingList?> GetRemoteReadingListBySourceAsync(string? repoPath, string? downloadUrl, int userId, ReadingListIncludes includes = ReadingListIncludes.Items, CancellationToken ct = default);
+    Task<ColorScapeDto?> GetColorScapeAsync(int readingListId, CancellationToken ct = default);
 }

@@ -47,7 +47,8 @@ public class SeriesController(
     IEasyCachingProviderFactory cachingProviderFactory,
     ILocalizationService localizationService,
     IExternalMetadataService externalMetadataService,
-    IHostEnvironment environment)
+    IHostEnvironment environment,
+    IImageFileService imageFileService)
     : BaseApiController
 {
     private readonly IEasyCachingProvider _externalSeriesCacheProvider = cachingProviderFactory.GetCachingProvider(EasyCacheProfiles.KavitaPlusExternalSeries);
@@ -178,7 +179,7 @@ public class SeriesController(
     {
         var ct = HttpContext.RequestAborted;
         var series = await unitOfWork.SeriesRepository.GetSeriesByIdAsync(updateSeries.Id,
-            SeriesIncludes.Metadata | SeriesIncludes.Library, ct);
+            SeriesIncludes.Metadata | SeriesIncludes.Library | SeriesIncludes.CoverImageFile, ct);
         if (series == null)
             return BadRequest(await localizationService.TranslateAsync(UserId, "series-doesnt-exist"));
 
@@ -257,19 +258,8 @@ public class SeriesController(
 
         ExternalMetadataIdHelper.SetExternalMetadataIds(series, updateSeries);
 
-        var needsRefreshMetadata = false;
         // This is when you hit Reset
-        if (series.CoverImageLocked && !updateSeries.CoverImageLocked)
-        {
-            // Trigger a refresh when we are moving from a locked image to a non-locked
-            needsRefreshMetadata = true;
-            series.CoverImage = null;
-            series.CoverImageLocked = false;
-            series.Metadata.KPlusOverrides.Remove(MetadataSettingField.Covers);
-            logger.LogDebug("[SeriesCoverImageBug] Setting Series Cover Image to null: {SeriesId}", series.Id);
-            series.ResetColorScape();
-
-        }
+        var resetCover = series.CoverImageLocked && !updateSeries.CoverImageLocked;
 
         unitOfWork.SeriesRepository.Update(series);
 
@@ -278,10 +268,15 @@ public class SeriesController(
             return BadRequest(await localizationService.TranslateAsync(UserId, "generic-series-update"));
         }
 
+        if (resetCover)
+        {
+            await imageFileService.ClearCoverAsync(series, ct: ct);
+        }
+
         // Pulls a fresh Series, must be after commit
         await externalMetadataService.UpdateSeriesMetadataProviderOverride(series.Id, updateSeries.MetadataProviderOverride, ct);
 
-        if (needsRefreshMetadata)
+        if (resetCover)
         {
             await taskScheduler.RefreshSeriesMetadata(series.LibraryId, series.Id);
         }
@@ -337,12 +332,10 @@ public class SeriesController(
         var ct = HttpContext.RequestAborted;
         var seriesForUser = userId ?? UserId;
 
-        foreach (var stmt in await seriesService.GetProfilePrivacyStatements(seriesForUser, UserId, ct))
-        {
-            seriesFilterDto.Statements.Add(stmt);
-        }
+        var privacyRestrictions = await seriesService.GetProfilePrivacyStatements(seriesForUser, UserId, ct);
 
-        var series = await unitOfWork.SeriesRepository.GetSeriesDtoForLibraryIdAsync(seriesForUser, userParams, seriesFilterDto, context, ct);
+        var series = await unitOfWork.SeriesRepository.GetSeriesDtoForLibraryIdAsync(seriesForUser, userParams, seriesFilterDto, context,
+            privacyRestrictions, ct);
 
         Response.AddPaginationHeader(series.CurrentPage, series.PageSize, series.TotalCount, series.TotalPages);
 
@@ -475,6 +468,7 @@ public class SeriesController(
     /// <param name="collectionId">Collection Id to pull series from</param>
     /// <param name="userParams">Pagination information</param>
     /// <returns></returns>
+    [CollectionTagAccess]
     [HttpGet("series-by-collection")]
     public async Task<ActionResult<IEnumerable<SeriesDto>>> GetSeriesByCollectionTag(int collectionId, [FromQuery] UserParams userParams)
     {
@@ -782,6 +776,34 @@ public class SeriesController(
     {
         var ct = HttpContext.RequestAborted;
         return Ok(await unitOfWork.AnnotationRepository.GetSeriesWithAnnotations(UserId, ct));
+    }
+
+    /// <summary>
+    /// Reset all external ids for the given series (Hardcover, Mangabaka, etc.)
+    /// </summary>
+    /// <param name="seriesId"></param>
+    /// <returns></returns>
+    [Authorize(PolicyGroups.AdminPolicy)]
+    [HttpPost("clear-external-ids")]
+    public async Task<ActionResult> ClearExternalIds([FromQuery] int seriesId)
+    {
+        var ct = HttpContext.RequestAborted;
+
+        var series = await unitOfWork.SeriesRepository.GetSeriesByIdAsync(seriesId, SeriesIncludes.Metadata | SeriesIncludes.Chapters ,ct);
+        if (series is null) return NotFound();
+
+        series.ResetExternalMetadataIds();
+        series.MangaBakaEditionId = string.Empty;
+        foreach (var chapter in series.Volumes.SelectMany(v => v.Chapters))
+        {
+            chapter.ResetExternalMetadataIds();
+        }
+
+        await unitOfWork.CommitAsync(ct);
+
+        await _matchSeriesCacheProvider.RemoveByPrefixAsync($"{MatchSeriesCacheKey}-{seriesId}-", ct);
+
+        return Ok();
     }
 
 

@@ -134,7 +134,9 @@ public sealed class GdsCoverServiceTests : IDisposable
         var textFile = CreateMediaFile("text.txt", MangaFormat.Text, bytes: 100);
         var epubFile = CreateMediaFile("book.epub", MangaFormat.Epub, bytes: 100);
         File.WriteAllText(Path.Join(_coverDirectory, "v1_c1.png"), string.Empty);
-        _readingItemService.GetCoverImage(epubFile.FilePath, "v1_c2", MangaFormat.Epub, EncodeFormat.PNG, CoverImageSize.Default)
+        _readingItemService.OpenCover(epubFile.FilePath, MangaFormat.Epub)
+            .Returns(new Kavita.Models.Images.OpenedCover(new Kavita.Models.Images.ImageSource.FromFile(epubFile.FilePath)));
+        _imageService.WriteCoverThumbnail(epubFile.FilePath, "v1_c2", _coverDirectory, EncodeFormat.PNG, CoverImageSize.Default)
             .Returns("epub-cover.png");
 
         var textChapter = CreateChapter(1, "1", textFile);
@@ -157,7 +159,9 @@ public sealed class GdsCoverServiceTests : IDisposable
         var textFile = CreateMediaFile("text.txt", MangaFormat.Text, bytes: 100);
         var epubFile = CreateMediaFile("book.epub", MangaFormat.Epub, bytes: 100);
         File.WriteAllText(Path.Join(_coverDirectory, "v1_c1.png"), string.Empty);
-        _readingItemService.GetCoverImage(epubFile.FilePath, "v2_c2", MangaFormat.Epub, EncodeFormat.PNG, CoverImageSize.Default)
+        _readingItemService.OpenCover(epubFile.FilePath, MangaFormat.Epub)
+            .Returns(new Kavita.Models.Images.OpenedCover(new Kavita.Models.Images.ImageSource.FromFile(epubFile.FilePath)));
+        _imageService.WriteCoverThumbnail(epubFile.FilePath, "v2_c2", _coverDirectory, EncodeFormat.PNG, CoverImageSize.Default)
             .Returns("epub-cover.png");
 
         var textChapter = CreateChapter(1, "1", textFile);
@@ -201,7 +205,9 @@ public sealed class GdsCoverServiceTests : IDisposable
         File.WriteAllText(Path.Join(folder, "cover.jpg"), "folder-cover");
 
         var epubFile = CreateMediaFile("book.epub", MangaFormat.Epub, bytes: 100);
-        _readingItemService.GetCoverImage(epubFile.FilePath, "v1_c1", MangaFormat.Epub, EncodeFormat.PNG, CoverImageSize.Default)
+        _readingItemService.OpenCover(epubFile.FilePath, MangaFormat.Epub)
+            .Returns(new Kavita.Models.Images.OpenedCover(new Kavita.Models.Images.ImageSource.FromFile(epubFile.FilePath)));
+        _imageService.WriteCoverThumbnail(epubFile.FilePath, "v1_c1", _coverDirectory, EncodeFormat.PNG, CoverImageSize.Default)
             .Returns("epub-cover.png");
         var chapter = CreateChapter(1, "1", epubFile);
         var volume = CreateVolume(1, chapter);

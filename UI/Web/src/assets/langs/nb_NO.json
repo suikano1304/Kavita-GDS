@@ -328,9 +328,6 @@
         "read": "{{common.read}}",
         "characters-title": "{{metadata-fields.characters-title}}"
     },
-    "events-widget": {
-        "close": "{{common.close}}"
-    },
     "shortcuts-modal": {
         "close": "{{common.close}}"
     },
@@ -495,12 +492,6 @@
         "delete": "{{common.delete}}",
         "filter": "{{common.filter}}",
         "clear": "{{common.clear}}"
-    },
-    "edit-external-source-item": {
-        "save": "{{common.save}}",
-        "edit": "{{common.edit}}",
-        "cancel": "{{common.cancel}}",
-        "delete": "{{common.delete}}"
     },
     "stream-pipe": {
         "on-deck": "{{dashboard.on-deck-title}}",

@@ -3,15 +3,21 @@ using Kavita.API.Database;
 using Kavita.API.Repositories;
 using Kavita.API.Services;
 using Kavita.API.Services.Scanner;
+using Kavita.API.Services.Plus;
 using Kavita.Common;
+using Kavita.Common.Helpers;
 using Kavita.Database;
 using Kavita.Database.Tests;
+using Kavita.Models;
 using Kavita.Models.Builders;
 using Kavita.Models.Constants;
+using Kavita.Models.Entities;
 using Kavita.Models.Entities.Enums;
+using Kavita.Models.Entities.Enums.User;
 using Kavita.Models.Entities.User;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.AspNetCore.Identity.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using NSubstitute;
@@ -224,6 +230,79 @@ public class AccountServiceTests(ITestOutputHelper outputHelper): AbstractDbTest
         Assert.Empty(userLibs);
     }
 
+    // #5121
+    [Fact]
+    public async Task UpdateLibrariesForUser_KeepsSideNavOrderAndVisibility()
+    {
+        var (unitOfWork, context, mapper) = await CreateDatabase();
+        var (user, accountService, _, _) = await Setup(unitOfWork, context, mapper);
+
+        var library1 = new LibraryBuilder("Library1").Build();
+        var library2 = new LibraryBuilder("Library2").Build();
+        var library3 = new LibraryBuilder("Library3").Build();
+        var library4 = new LibraryBuilder("Library4").Build();
+        foreach (var lib in new[] { library1, library2, library3, library4 })
+        {
+            unitOfWork.LibraryRepository.Add(lib);
+        }
+        await unitOfWork.CommitAsync();
+
+        List<int> allIds = [library1.Id, library2.Id, library3.Id, library4.Id];
+        await accountService.UpdateLibrariesForUser(user, allIds, hasAdminRole: false);
+        await unitOfWork.CommitAsync();
+
+        GetStreamForLibrary(library4).Order = 0;
+        GetStreamForLibrary(library1).Order = 1;
+        GetStreamForLibrary(library2).Order = 2;
+        GetStreamForLibrary(library3).Order = 3;
+        GetStreamForLibrary(library3).Visible = false;
+        await unitOfWork.CommitAsync();
+
+        var streamIds = user.SideNavStreams.Select(s => s.Id).Order().ToList();
+
+        // Same libraries: nothing changes
+        await accountService.UpdateLibrariesForUser(user, allIds, hasAdminRole: false);
+        await unitOfWork.CommitAsync();
+
+        Assert.Equal(streamIds, user.SideNavStreams.Select(s => s.Id).Order().ToList());
+
+        await accountService.UpdateLibrariesForUser(user, [library1.Id, library3.Id, library4.Id], hasAdminRole: false);
+        await unitOfWork.CommitAsync();
+
+        Assert.Equal([library4.Id, library1.Id, library3.Id], user.SideNavStreams.OrderBy(s => s.Order).Select(s => s.LibraryId!.Value).ToList());
+        Assert.False(GetStreamForLibrary(library3).Visible);
+        Assert.True(GetStreamForLibrary(library4).Visible);
+        return;
+
+        AppUserSideNavStream GetStreamForLibrary(Library lib) => user.SideNavStreams.Single(s => s.LibraryId == lib.Id);
+    }
+
+    [Fact]
+    public async Task SeedUserGivesEveryDefault()
+    {
+        var (unitOfWork, context, mapper) = await CreateDatabase();
+        var (_, accountService, _, _) = await Setup(unitOfWork, context, mapper);
+        var user = new AppUserBuilder("new-user", "new-user@localhost").Build();
+
+        accountService.SeedUser(user);
+
+        AssertSeeded(user);
+        Assert.Equal(EntityState.Detached, context.Entry(user).State);
+    }
+
+    internal static void AssertSeeded(AppUser user)
+    {
+        Assert.Equal(Defaults.DefaultStreams.Select(s => s.StreamType).Order(),
+            user.DashboardStreams.Select(s => s.StreamType).Order());
+        Assert.Equal(Defaults.DefaultSideNavStreams.Select(s => s.StreamType).Order(),
+            user.SideNavStreams.Where(s => s.StreamType != SideNavStreamType.Library).Select(s => s.StreamType).Order());
+        Assert.Equal(Defaults.DefaultHighlightSlots.Length, user.UserPreferences.BookReaderHighlightSlots.Count);
+        Assert.Equal([AuthKeyHelper.ImageOnlyKeyName, AuthKeyHelper.OpdsKeyName],
+            user.AuthKeys.Where(k => k.Provider == AuthKeyProvider.System).Select(k => k.Name).Order());
+        Assert.Equal(KavitaPlusConfiguration.AllInUseScrobbleProviders.Order(), user.ScrobbleProviders.Keys.Order());
+        Assert.Equal(ReadingProfileKind.Default, Assert.Single(user.ReadingProfiles).Kind);
+    }
+
 
 
     private static async Task<(AppUser, IAccountService, UserManager<AppUser>, SettingsService)> Setup(IUnitOfWork unitOfWork, DataContext context, IMapper mapper)
@@ -285,7 +364,7 @@ public class AccountServiceTests(ITestOutputHelper outputHelper): AbstractDbTest
         await userManager.CreateAsync(defaultAdmin);
 
         var accountService = new AccountService(userManager, Substitute.For<ILogger<AccountService>>(), unitOfWork, mapper, Substitute.For<ILocalizationService>());
-        var settingsService = new SettingsService(unitOfWork, Substitute.For<IDirectoryService>(), Substitute.For<ILibraryWatcher>(), Substitute.For<ITaskScheduler>(), Substitute.For<ILogger<SettingsService>> (), Substitute.For<IOidcService>(), Substitute.For<ILoggingService>());
+        var settingsService = new SettingsService(unitOfWork, Substitute.For<IDirectoryService>(), Substitute.For<IFolderWatchService>(), Substitute.For<ITaskScheduler>(), Substitute.For<ILogger<SettingsService>> (), Substitute.For<IOidcService>(), Substitute.For<ILoggingService>());
 
         user = await unitOfWork.UserRepository.GetUserByIdAsync(user.Id, AppUserIncludes.SideNavStreams);
         return (user!, accountService, userManager, settingsService);

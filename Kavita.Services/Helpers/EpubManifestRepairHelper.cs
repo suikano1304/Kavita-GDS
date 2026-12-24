@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.IO.Compression;
 using System.Linq;
+using System.Xml;
 using System.Xml.Linq;
 using HtmlAgilityPack;
 
@@ -32,9 +33,30 @@ public static class EpubManifestRepairHelper
             if (opfEntry == null) return false;
 
             XDocument opfDocument;
-            using (var opfStream = opfEntry.Open())
+            var repairedNamespace = false;
+            try
             {
+                using var opfStream = opfEntry.Open();
                 opfDocument = XDocument.Load(opfStream, LoadOptions.PreserveWhitespace);
+            }
+            catch (XmlException)
+            {
+                // Some exports use opf:role without declaring opf. Supply only that
+                // namespace, and still require the complete package to parse as XML.
+                const string packageNamespace = "http://www.idpf.org/2007/opf";
+                var names = new NameTable();
+                var ns = new XmlNamespaceManager(names);
+                ns.AddNamespace("opf", packageNamespace);
+                var context = new XmlParserContext(names, ns, null, XmlSpace.Default);
+                using var stream = opfEntry.Open();
+                using var reader = XmlReader.Create(stream, new XmlReaderSettings
+                {
+                    DtdProcessing = DtdProcessing.Prohibit, MaxCharactersInDocument = 16777216
+                }, context);
+                opfDocument = XDocument.Load(reader, LoadOptions.PreserveWhitespace);
+                if (opfDocument.Root?.Name != XName.Get("package", packageNamespace)) return false;
+                opfDocument.Root.SetAttributeValue(XNamespace.Xmlns + "opf", packageNamespace);
+                repairedNamespace = true;
             }
 
             var repairedPaths = NormalizeReferences(opfDocument, source, opfPath);
@@ -43,7 +65,7 @@ public static class EpubManifestRepairHelper
             var repairedMissingReferences = RepairMissingManifestReferences(opfDocument, source, opfPath);
             var repairedSpine = RemoveMissingSpineItemRefs(opfDocument);
             var synthesizedEntries = RepairMissingEpub3NavDocument(opfDocument, source, opfPath);
-            if (!repairedPaths && !repairedManifest && !repairedMediaTypes && !repairedMissingReferences && !repairedSpine &&
+            if (!repairedNamespace && !repairedPaths && !repairedManifest && !repairedMediaTypes && !repairedMissingReferences && !repairedSpine &&
                 synthesizedEntries.Count == 0) return false;
 
             repairedPath = Path.Join(tempDirectory, $"epub-manifest-repair-{Guid.NewGuid():N}.epub");

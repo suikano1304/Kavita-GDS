@@ -185,7 +185,7 @@ export class ImportCblModalComponent implements OnInit {
 
     this.isProcessing.set(true);
     this.cancelResolve();
-    this.cblService.reValidate(file.fileName).subscribe({
+    this.cblService.reValidate(file.fileName, file.provider, file.repoPath, file.downloadUrl).subscribe({
       next: (summary) => {
         this.currentSummary.set(summary);
         this.buildAllRows(summary);
@@ -470,4 +470,8 @@ export class ImportCblModalComponent implements OnInit {
   protected readonly CblImportReason = CblImportReason;
   protected readonly CblMatchTier = CblMatchTier;
   protected readonly WikiLink = WikiLink;
+
+  protected getCoverImage(item: Chapter) {
+    return this.imageService.getChapterCoverImage(item.id);
+  }
 }

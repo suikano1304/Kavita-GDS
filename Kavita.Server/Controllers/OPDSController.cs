@@ -28,6 +28,7 @@ using MimeTypes;
 namespace Kavita.Server.Controllers;
 
 [Authorize]
+[ServerSettingEnabled(ServerSettingKey.EnableOpds, "opds-disabled")]
 public class OpdsController(
     IUnitOfWork unitOfWork,
     IDownloadService downloadService,
@@ -245,6 +246,7 @@ public class OpdsController(
     /// <param name="apiKey"></param>
     /// <param name="pageNumber"></param>
     /// <returns></returns>
+    [CollectionTagAccess]
     [Produces("application/xml")]
     [HttpGet("{apiKey}/collections/{collectionId}")]
     public async Task<IActionResult> GetCollection(int collectionId, string apiKey, [FromQuery] int pageNumber = OpdsService.FirstPageNumber)
@@ -649,8 +651,9 @@ public class OpdsController(
     [HttpGet("{apiKey}/series/{seriesId}/volume/{volumeId}/chapter/{chapterId}/download/{filename}")]
     public async Task<ActionResult> DownloadFile(string apiKey, int seriesId, int volumeId, int chapterId, string filename)
     {
-        var files = (await unitOfWork.ChapterRepository.GetFilesForChapterAsync(chapterId)).ToList();
+        var ct = HttpContext.RequestAborted;
 
+        var files = await unitOfWork.ChapterRepository.GetFilesForChapterAsync(chapterId, ct);
         if (files.Count == 0) return NotFound();
         var download = OpdsDownloadDescriptor.Create(chapterId, files.Select(f => new MangaFileDto
         {

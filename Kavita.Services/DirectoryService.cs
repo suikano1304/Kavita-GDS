@@ -2,16 +2,21 @@
 using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Collections.Immutable;
+using System.Diagnostics;
 using System.IO;
 using System.IO.Abstractions;
 using System.Linq;
 using System.Text.RegularExpressions;
+using System.Threading;
 using System.Threading.Tasks;
 using Kavita.API.Services;
 using Kavita.Common.Extensions;
 using Kavita.Common.Helpers;
+using Kavita.Models.DTOs;
 using Kavita.Models.DTOs.System;
+using Kavita.Models.Entities.Enums;
 using Kavita.Models.Parser;
+using Kavita.Services.Extensions;
 using Kavita.Services.Scanner;
 using Microsoft.Extensions.Logging;
 
@@ -33,19 +38,21 @@ public class DirectoryService : IDirectoryService
     public string CustomizedTemplateDirectory { get; }
     public string TemplateDirectory { get; }
     public string PublisherDirectory { get; }
+    public string MigrationDirectory { get; }
     public string LongTermCacheDirectory { get; }
     public string EpubFontDirectory { get; }
     public string BackupDirectory { get; }
+    public string DebugExportDirectory { get; }
 
     private readonly ILogger<DirectoryService> _logger;
     private const RegexOptions MatchOptions = RegexOptions.Compiled | RegexOptions.IgnoreCase;
 
-    private static readonly Regex ExcludeDirectories = new Regex(
-        @"@eaDir|\.DS_Store|\.qpkg|__MACOSX|@Recently-Snapshot|@recycle|\.@__thumb|\.caltrash|#recycle|\.yacreaderlibrary",
-        MatchOptions, Parser.RegexTimeout);
     private static readonly Regex FileCopyAppend = new Regex(@"\(\d+\)",
         MatchOptions, Parser.RegexTimeout);
     private static readonly ConcurrentDictionary<string, Regex> ExtensionPatternCache = new();
+
+    private const int MaxCheckedFiles = 500;
+    private static readonly TimeSpan MaxCheckTime = TimeSpan.FromSeconds(2);
 
     public DirectoryService(ILogger<DirectoryService> logger, IFileSystem fileSystem)
     {
@@ -82,6 +89,10 @@ public class DirectoryService : IDirectoryService
         ExistOrCreate(EpubFontDirectory);
         BackupDirectory = FileSystem.Path.Join(Directory.GetCurrentDirectory(), "config", "backups");
         ExistOrCreate(BackupDirectory);
+        DebugExportDirectory = FileSystem.Path.Join(FileSystem.Directory.GetCurrentDirectory(), "config", "debug-exports");
+        ExistOrCreate(DebugExportDirectory);
+        MigrationDirectory = FileSystem.Path.Join(FileSystem.Directory.GetCurrentDirectory(), "config", "migrations");
+        ExistOrCreate(MigrationDirectory);
     }
 
     /// <summary>
@@ -402,9 +413,11 @@ public class DirectoryService : IDirectoryService
                 {
                     dir.Delete(true);
                 }
-                catch (DirectoryNotFoundException)
+                catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException || ex is DirectoryNotFoundException)
                 {
-                    /* Directory was removed by another cleanup/cache operation. */
+                    // A chapter cache can be re-created (or partially removed) by a live reader
+                    // between enumeration and delete; skip it and let the next cleanup take it.
+                    _logger.LogWarning(ex, "[ClearDirectory] Could not delete {DirectoryPath}, skipping", dir.FullName);
                 }
             }
         }
@@ -546,7 +559,8 @@ public class DirectoryService : IDirectoryService
 
         var di = FileSystem.DirectoryInfo.New(rootPath);
         var dirs = di.GetDirectories()
-            .Where(dir => !(dir.Attributes.HasFlag(FileAttributes.Hidden) || dir.Attributes.HasFlag(FileAttributes.System)))
+            .Where(dir => !(dir.Attributes.HasFlag(FileAttributes.Hidden) || dir.Attributes.HasFlag(FileAttributes.System)
+                            || Parser.IsExcludedFolderName(dir.Name)))
             .Select(d => new DirectoryDto()
             {
                 Name = d.Name,
@@ -669,7 +683,7 @@ public class DirectoryService : IDirectoryService
     {
         if (!FileSystem.Directory.Exists(folderPath)) return ImmutableArray<string>.Empty;
         return FileSystem.Directory.GetDirectories(folderPath)
-            .Where(path => ExcludeDirectories.Matches(path).Count == 0);
+            .Where(path => !Parser.IsExcludedFolderName(FileSystem.Path.GetFileName(path)));
     }
 
     /// <summary>
@@ -687,33 +701,266 @@ public class DirectoryService : IDirectoryService
                 $"{FileSystem.DirectoryInfo.New(folder).Name}{FileSystem.Path.AltDirectorySeparatorChar}"));
     }
 
-    /// <summary>
-    /// Returns all directories, including subdirectories. Automatically excludes directories that shouldn't be in scope.
-    /// </summary>
-    /// <param name="folderPath"></param>
-    /// <param name="matcher"></param>
-    /// <returns></returns>
-    public IEnumerable<string> GetAllDirectories(string folderPath, GlobMatcher? matcher = null)
+    public async Task<FolderTree> ListFolderTreeAsync(string folderPath, string fileTypes, GlobMatcher? matcher,
+        Func<string, Task> onFolderListed, bool withRootFiles = false)
     {
-        if (!FileSystem.Directory.Exists(folderPath)) return ImmutableArray<string>.Empty;
-        var directories = new List<string>();
-
-        var foundDirs = GetDirectories(folderPath, matcher);
-        foreach (var foundDir in foundDirs)
+        var root = Parser.NormalizePath(folderPath);
+        var tree = new FolderTree(root);
+        if (!Exists(folderPath))
         {
-            // Kept even when unreadable, the scanner needs it to keep the series inside
-            directories.Add(foundDir);
+            if (withRootFiles)
+            {
+                tree.AddRootFiles([]);
+            }
+            return tree;
+        }
+
+        var pattern = GetExtensionPattern(fileTypes);
+        var timings = new ListingTimings();
+        var totalWatch = Stopwatch.StartNew();
+
+        var rootListing = ListFolder(folderPath, pattern, matcher, withRootFiles, timings);
+        if (withRootFiles)
+        {
+            tree.AddRootFiles(rootListing.Files);
+        }
+
+        // Folders are listed parent first, in listing order, so folders of equal length sort as they always have
+        var pending = new Stack<(string Folder, string Parent)>();
+        PushSubfolders(pending, rootListing.Subfolders, root);
+
+        while (pending.Count > 0)
+        {
+            var (folder, parent) = pending.Pop();
+            var key = Parser.NormalizePath(folder);
             try
             {
-                directories.AddRange(GetAllDirectories(foundDir, matcher));
+                var listing = ListFolder(folder, pattern, matcher, true, timings);
+                tree.Add(key, parent, listing.Files);
+                PushSubfolders(pending, listing.Subfolders, key);
+            }
+            catch (DirectoryNotFoundException)
+            {
+                tree.Add(key, parent, []);
             }
             catch (Exception ex) when (ex is UnauthorizedAccessException or IOException)
             {
-                _logger.LogWarning(ex, "Could not list the folders inside {Folder}, skipping them", foundDir);
+                // Kept in the tree, the scanner needs it to keep the series inside
+                _logger.LogWarning(ex, "Could not list {Folder}, skipping everything inside it", folder);
+                tree.AddUnreadable(key, parent, ex);
+            }
+
+            var eventStart = Stopwatch.GetTimestamp();
+            await onFolderListed(key);
+            timings.EventTicks += Stopwatch.GetTimestamp() - eventStart;
+        }
+
+        LogListing(tree, totalWatch.ElapsedMilliseconds, timings);
+        return tree;
+    }
+
+    private static void PushSubfolders(Stack<(string Folder, string Parent)> pending, List<string> subfolders, string parent)
+    {
+        for (var i = subfolders.Count - 1; i >= 0; i--)
+        {
+            pending.Push((subfolders[i], parent));
+        }
+    }
+
+    public FolderCheckDto CheckFolder(string path, IEnumerable<string> excludePatterns, LibraryType libraryType,
+        CancellationToken ct = default)
+    {
+        var watch = Stopwatch.StartNew();
+        if (string.IsNullOrWhiteSpace(path) || !Exists(path)) return new FolderCheckDto { Path = path };
+
+        var matcher = new GlobMatcher();
+        foreach (var pattern in excludePatterns.Where(p => !string.IsNullOrWhiteSpace(p)))
+        {
+            matcher.AddExclude(pattern);
+        }
+
+        var groups = Enum.GetValues<FileTypeGroup>()
+            .Select(g => (Group: g, Pattern: GetExtensionPattern(g.GetRegex())))
+            .ToList();
+
+        var counts = new Dictionary<FileTypeGroup, (int Count, int Excluded)>();
+        var total = 0;
+        var capped = false;
+        var unreadableFolders = 0;
+        var rootHasEntries = false;
+        var hasFilesAtRoot = false;
+
+        var pending = new Stack<(string Folder, bool Excluded, bool IsRoot)>();
+        pending.Push((path, false, true));
+
+        while (!capped && pending.TryPop(out var item))
+        {
+            var isRoot = item.IsRoot;
+            try
+            {
+                foreach (var entry in FolderEntries.Enumerate(FileSystem, item.Folder, (_, _) => true, stamp: false))
+                {
+                    if (IsCapped()) break;
+
+                    rootHasEntries |= isRoot;
+                    if (entry.IsDirectory)
+                    {
+                        PushFolder(item.Folder, entry.Name, item.Excluded);
+                        continue;
+                    }
+
+                    var name = entry.Name;
+                    if (GroupOf(name) is not { } group) continue;
+                    if (isRoot)
+                    {
+                        hasFilesAtRoot = true;
+                        continue;
+                    }
+
+                    var (count, excludedCount) = counts.GetValueOrDefault(group);
+                    var isExcluded = item.Excluded || matcher.ExcludeMatches(name);
+                    counts[group] = (count + 1, excludedCount + (isExcluded ? 1 : 0));
+                    total++;
+                }
+            }
+            catch (Exception ex) when (isRoot && ex is UnauthorizedAccessException or IOException)
+            {
+                // The exception message carries the path, which comes from the request
+#pragma warning disable S6667
+                _logger.LogDebug("Could not list a root for the folder check: {Error}", ex.GetType().Name);
+#pragma warning restore S6667
+                return new FolderCheckDto { Path = path, Exists = true };
+            }
+            catch (Exception ex) when (ex is UnauthorizedAccessException or IOException)
+            {
+#pragma warning disable S6667
+                _logger.LogDebug("Could not list a folder for the folder check: {Error}", ex.GetType().Name);
+#pragma warning restore S6667
+                unreadableFolders++;
             }
         }
 
-        return directories;
+        if (!rootHasEntries && !capped) return new FolderCheckDto { Path = path, Exists = true, Readable = true, IsEmpty = true };
+
+        return new FolderCheckDto
+        {
+            Path = path,
+            Exists = true,
+            Readable = true,
+            HasFilesAtRoot = hasFilesAtRoot,
+            FileCounts = counts
+                .OrderBy(c => c.Key)
+                .Select(c => new FolderCheckDto.FileTypeCountDto(c.Key, c.Value.Count, c.Value.Excluded))
+                .ToList(),
+            CountCapped = capped,
+            TimedOut = capped && total < MaxCheckedFiles,
+            UnreadableFolderCount = unreadableFolders,
+        };
+
+        bool IsCapped()
+        {
+            if (total < MaxCheckedFiles && watch.Elapsed <= MaxCheckTime && !ct.IsCancellationRequested) return false;
+            capped = true;
+            return true;
+        }
+
+        void PushFolder(string parent, string name, bool parentExcluded)
+        {
+            if (Parser.IsExcludedFolderName(name)) return;
+
+            var excluded = parentExcluded || matcher.ExcludeMatches($"{name}{FileSystem.Path.AltDirectorySeparatorChar}");
+            pending.Push((FileSystem.Path.Join(parent, name), excluded, false));
+        }
+
+        // The scanner drops cover.jpg and folder.jpg outside Image libraries, counting them would ask the admin to turn on Images for nothing
+        FileTypeGroup? GroupOf(string name) => Parser.IsSkippedCoverImage(name, libraryType)
+            ? null
+            : groups
+                .Where(g => HasWantedExtension(name, FileSystem.Path.GetExtension(name), g.Pattern))
+                .Select(g => (FileTypeGroup?) g.Group)
+                .FirstOrDefault();
+    }
+
+    private FolderListing ListFolder(string folder, Regex pattern, GlobMatcher? matcher, bool withFiles, ListingTimings timings)
+    {
+        var start = Stopwatch.GetTimestamp();
+        long stampTicks = 0;
+        var subfolders = new List<string>();
+        var files = new List<FileStamp>();
+        foreach (var entry in FolderEntries.Enumerate(FileSystem, folder, Include, stamp: true))
+        {
+            if (entry.IsDirectory)
+            {
+                subfolders.Add(FileSystem.Path.Join(folder, entry.Name));
+                continue;
+            }
+
+            var stampStart = Stopwatch.GetTimestamp();
+            files.Add(new FileStamp(entry.Path, entry.Length, entry.LastWriteTimeUtc));
+            stampTicks += Stopwatch.GetTimestamp() - stampStart;
+        }
+
+        // Linux file systems list entries in no fixed order and the scanner groups files in the order it meets them
+        subfolders.Sort(CompareNames);
+        files.Sort((a, b) => CompareNames(a.Path, b.Path));
+
+        var elapsed = Stopwatch.GetTimestamp() - start;
+        timings.StampTicks += stampTicks;
+        timings.EntryTicks += elapsed - stampTicks;
+        if (withFiles)
+        {
+            timings.FolderMs.Add(Stopwatch.GetElapsedTime(start).TotalMilliseconds);
+            if (elapsed > timings.SlowestTicks)
+            {
+                timings.SlowestTicks = elapsed;
+                timings.SlowestFolder = folder;
+            }
+        }
+
+        return new FolderListing(subfolders, files);
+
+        bool Include(string name, bool isDirectory)
+        {
+            return isDirectory ? IsWantedFolder(name, matcher) : withFiles && IsWantedFile(name, pattern, matcher);
+        }
+    }
+
+    private bool IsWantedFolder(string name, GlobMatcher? matcher)
+    {
+        return !Parser.IsExcludedFolderName(name) && (matcher == null || !matcher.ExcludeMatches($"{name}{FileSystem.Path.AltDirectorySeparatorChar}"));
+    }
+
+    private bool IsWantedFile(string name, Regex pattern, GlobMatcher? matcher)
+    {
+        return HasWantedExtension(name, FileSystem.Path.GetExtension(name), pattern) && (matcher == null || !matcher.ExcludeMatches(name));
+    }
+
+    private static int CompareNames(string a, string b)
+    {
+        var ignoringCase = StringComparer.OrdinalIgnoreCase.Compare(a, b);
+        return ignoringCase != 0 ? ignoringCase : StringComparer.Ordinal.Compare(a, b);
+    }
+
+    private void LogListing(FolderTree tree, long elapsedMs, ListingTimings timings)
+    {
+        if (!_logger.IsEnabled(LogLevel.Debug)) return;
+
+        var folderMs = timings.FolderMs.Order().ToList();
+        _logger.LogDebug("[DirectoryService] Listed {Root} in {ElapsedMs} ms: {FolderCount} folders, {FileCount} files, {UnreadableCount} unreadable. " +
+                         "entries {EntriesMs} ms, stamps {StampsMs} ms, events {EventsMs} ms. " +
+                         "Per folder p50 {P50Ms} ms, p95 {P95Ms} ms, max {MaxMs} ms ({SlowestFolder})",
+            tree.Root, elapsedMs, tree.Folders.Count, tree.FileCount, tree.UnreadableFolders.Count,
+            TicksToMs(timings.EntryTicks), TicksToMs(timings.StampTicks), TicksToMs(timings.EventTicks),
+            Percentile(folderMs, 0.5), Percentile(folderMs, 0.95), folderMs.Count == 0 ? 0 : Math.Round(folderMs[^1], 1),
+            Parser.NormalizePath(timings.SlowestFolder));
+    }
+
+    private static long TicksToMs(long ticks) => (long) Stopwatch.GetElapsedTime(0, ticks).TotalMilliseconds;
+
+    private static double Percentile(List<double> sorted, double percentile)
+    {
+        if (sorted.Count == 0) return 0;
+        return Math.Round(sorted[(int) Math.Ceiling(percentile * sorted.Count) - 1], 1);
     }
 
     /// <summary>
@@ -747,25 +994,30 @@ public class DirectoryService : IDirectoryService
         var directoriesToProcess = new Stack<string>();
         directoriesToProcess.Push(folderPath);
 
+        var recurse = searchOption != SearchOption.TopDirectoryOnly;
+
         while (directoriesToProcess.Count > 0)
         {
             var currentDirectory = directoriesToProcess.Pop();
 
-            files.AddRange(FileSystem.DirectoryInfo.New(currentDirectory)
-                .EnumerateFiles("*", SearchOption.TopDirectoryOnly)
-                .Where(file => HasWantedExtension(file.Name, file.Extension, pattern))
-                .Where(file => matcher == null || !matcher.ExcludeMatches(file.Name))
-                .Select(file => new FileStamp(file.FullName, file.Length, file.LastWriteTimeUtc)));
-
-            if (searchOption == SearchOption.TopDirectoryOnly) continue;
-
-            foreach (var subdirectory in GetDirectories(currentDirectory, matcher))
+            foreach (var entry in FolderEntries.Enumerate(FileSystem, currentDirectory, Include, stamp: true))
             {
-                directoriesToProcess.Push(subdirectory);
+                if (entry.IsDirectory)
+                {
+                    directoriesToProcess.Push(FileSystem.Path.Join(currentDirectory, entry.Name));
+                    continue;
+                }
+
+                files.Add(new FileStamp(entry.Path, entry.Length, entry.LastWriteTimeUtc));
             }
         }
 
         return files;
+
+        bool Include(string name, bool isDirectory)
+        {
+            return isDirectory ? recurse && IsWantedFolder(name, matcher) : IsWantedFile(name, pattern, matcher);
+        }
     }
 
 
@@ -876,6 +1128,20 @@ public class DirectoryService : IDirectoryService
             {
                 /* Swallow exception */
             }
+        }
+    }
+
+    public bool DeleteFileQuietly(string path)
+    {
+        try
+        {
+            FileSystem.File.Delete(path);
+            return true;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            _logger.LogWarning(ex, "Could not delete {File}", path);
+            return false;
         }
     }
 

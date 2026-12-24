@@ -6,6 +6,7 @@ using Kavita.Common.Extensions;
 using Kavita.Models.DTOs.Account;
 using Kavita.Models.DTOs.KavitaPlus.Scrobble;
 using Kavita.Models.DTOs.Reader;
+using Kavita.Models.DTOs.Settings;
 using Kavita.Models.DTOs.SignalR.Bodies;
 using Kavita.Models.DTOs.Update;
 using Kavita.Models.Entities.Enums;
@@ -65,6 +66,10 @@ public static class MessageFactory
     /// </summary>
     private const string CleanupProgress = "CleanupProgress";
     /// <summary>
+    /// Event sent out while a debug export is built
+    /// </summary>
+    private const string DebugExportProgress = "DebugExportProgress";
+    /// <summary>
     /// Event sent out during downloading of files
     /// </summary>
     public const string DownloadProgress = "DownloadProgress";
@@ -111,13 +116,9 @@ public static class MessageFactory
     /// </summary>
     public const string UserUpdate = "UserUpdate";
     /// <summary>
-    /// When bulk bookmarks are being converted
+    /// When managed media (covers, bookmarks, favicons, ...) is being converted or cleaned up
     /// </summary>
-    private const string ConvertBookmarksProgress = "ConvertBookmarksProgress";
-    /// <summary>
-    /// When bulk covers are being converted
-    /// </summary>
-    private const string ConvertCoversProgress = "ConvertCoversProgress";
+    private const string ConvertMediaProgress = "ConvertMediaProgress";
     /// <summary>
     /// When files are being scanned to calculate word count
     /// </summary>
@@ -134,6 +135,10 @@ public static class MessageFactory
     /// A Scrobbling Key has expired and needs rotation
     /// </summary>
     public const string ScrobblingKeyExpired = "ScrobblingKeyExpired";
+    /// <summary>
+    /// A scrobbling sync finished and at least one event failed
+    /// </summary>
+    public const string ScrobbleSyncCompleted = "ScrobbleSyncCompleted";
     /// <summary>
     /// Order, Visibility, etc has changed on the Dashboard. UI will refresh the layout
     /// </summary>
@@ -325,7 +330,8 @@ public static class MessageFactory
         };
     }
 
-    public static SignalRMessageDto CoverUpdateProgressEvent(int libraryId, float progress, string eventType, string subtitle = "")
+    public static SignalRMessageDto CoverUpdateProgressEvent(int libraryId, float progress, string eventType, string subtitle = "",
+        string? seriesName = null)
     {
         // TODO: Validate if this can be Utc
         return new SignalRMessageDto()
@@ -336,7 +342,7 @@ public static class MessageFactory
             SubTitle = subtitle,
             EventType = eventType,
             Progress = ProgressType.Determinate,
-            Body = new CoverUpdateProgressEventBodyDto(libraryId, progress, DateTime.Now)
+            Body = new CoverUpdateProgressEventBodyDto(libraryId, progress, DateTime.Now, seriesName)
         };
     }
 
@@ -358,6 +364,25 @@ public static class MessageFactory
             Body = new BackupDatabaseProgressEventBodyDto(progress)
         };
     }
+    public static SignalRMessageDto DebugExportProgressEvent(float progress, string subtitle = "")
+    {
+        return new SignalRMessageDto()
+        {
+            Name = DebugExportProgress,
+            Priority = MessageEventPriority.Activity,
+            Title = "Building Debug Export",
+            SubTitle = subtitle,
+            EventType = progress switch
+            {
+                0f => "started",
+                1f => "ended",
+                _ => "updated"
+            },
+            Progress = ProgressType.Determinate,
+            Body = new DebugExportProgressEventBodyDto(progress)
+        };
+    }
+
     public static SignalRMessageDto CleanupProgressEvent(float progress, string subtitle = "")
     {
         return new SignalRMessageDto()
@@ -453,12 +478,13 @@ public static class MessageFactory
 
     // Body repeats Name, Title and SubTitle because the current widget reads them from the payload.
     // A LibraryId or SeriesId in Body narrows the audience of an onlyAdmins: false send to users with access
-    private static SignalRMessageDto CodedEvent(string name, string code, string title, string subtitle, object body)
+    private static SignalRMessageDto CodedEvent(string name, string code, string title, string subtitle, object body,
+        MessageEventPriority? priority = null)
     {
         return new SignalRMessageDto
         {
             Name = name,
-            Priority = name == Error ? MessageEventPriority.Error : MessageEventPriority.Info,
+            Priority = priority ?? (name == Error ? MessageEventPriority.Error : MessageEventPriority.Info),
             Code = code,
             Title = title,
             SubTitle = subtitle,
@@ -482,6 +508,15 @@ public static class MessageFactory
             LibraryName = libraryName,
             Folders = folders,
         });
+    }
+
+    public static SignalRMessageDto RootFoldersUnreadableEvent(int libraryId, string libraryName, IList<string> folders)
+    {
+        var title = $"Some of the root folders for {libraryName} could not be read. Scan has been aborted";
+        var subtitle = string.Join(", ", folders);
+
+        return CodedEvent(Error, MessageEventCode.RootFoldersUnreadable, title, subtitle,
+            new RootFoldersUnreadableEventBodyDto(Error, title, subtitle, libraryId, libraryName, folders));
     }
 
     public static SignalRMessageDto UnreadableFoldersEvent(int libraryId, string libraryName, IReadOnlyList<string> folders)
@@ -541,7 +576,7 @@ public static class MessageFactory
             LibraryId = libraryId,
             SeriesId = seriesId,
             SeriesName = seriesName,
-        });
+        }, MessageEventPriority.Action);
     }
 
     public static SignalRMessageDto ScanSeriesNotNestedEvent(int libraryId, int seriesId, string seriesName)
@@ -605,6 +640,22 @@ public static class MessageFactory
             LibraryId = libraryId,
             SeriesId = seriesId,
             SeriesName = seriesName,
+        }, MessageEventPriority.Action);
+    }
+
+    public static SignalRMessageDto ScanSeriesFailedEvent(int libraryId, string libraryName, int seriesId, string seriesName, string error)
+    {
+        var title = $"Scan of {seriesName} in {libraryName} failed";
+
+        return CodedEvent(Error, MessageEventCode.ScanSeriesFailed, title, error, new
+        {
+            Name = Error,
+            Title = title,
+            SubTitle = error,
+            LibraryId = libraryId,
+            LibraryName = libraryName,
+            SeriesId = seriesId,
+            SeriesName = seriesName,
         });
     }
 
@@ -638,6 +689,65 @@ public static class MessageFactory
             SeriesId = seriesId,
             SeriesName = seriesName,
         });
+    }
+
+    /// <param name="seriesId">Null when the series was new and never saved</param>
+    /// <param name="reason">A message written for users, shown as is. Null for an unexpected error, never an exception's own message</param>
+    public static SignalRMessageDto SeriesUpdateFailedEvent(int libraryId, int? seriesId, string seriesName, string? reason)
+    {
+        var title = $"Couldn't update {seriesName}";
+        var subtitle = reason ?? "An unexpected error stopped this series from updating. Check the logs for details.";
+
+        return CodedEvent(Error, MessageEventCode.SeriesUpdateFailed, title, subtitle, new
+        {
+            Name = Error,
+            Title = title,
+            SubTitle = subtitle,
+            LibraryId = libraryId,
+            SeriesId = seriesId,
+            SeriesName = seriesName,
+            Message = reason,
+        });
+    }
+
+    public static SignalRMessageDto SeriesRemovalFailedEvent(int libraryId, string libraryName)
+    {
+        var title = $"Couldn't remove deleted series from {libraryName}";
+        const string subtitle = "Series whose files are gone are still in the library. The next scan tries again.";
+
+        return CodedEvent(Error, MessageEventCode.SeriesRemovalFailed, title, subtitle, new
+        {
+            Name = Error,
+            Title = title,
+            SubTitle = subtitle,
+            LibraryId = libraryId,
+            LibraryName = libraryName,
+        });
+    }
+
+    public static SignalRMessageDto LibraryScanFailedEvent(int libraryId, string libraryName, string error)
+    {
+        var title = $"Scan of {libraryName} failed";
+
+        return CodedEvent(Error, MessageEventCode.LibraryScanFailed, title, error, new
+        {
+            Name = Error,
+            Title = title,
+            SubTitle = error,
+            LibraryId = libraryId,
+            LibraryName = libraryName,
+        });
+    }
+
+    public static SignalRMessageDto FolderWatchFallbackEvent(int libraryId, string libraryName, string folder, FolderWatchFallbackReason reason)
+    {
+        const string title = "Library is now using Polling";
+        var subtitle = reason == FolderWatchFallbackReason.Errors
+            ? $"Too many errors occurred watching {folder}, so {libraryName} was switched to Polling. Use Retry on the library's Folder tab to watch again"
+            : $"The watcher missed a change in {folder}, so {libraryName} was switched to Polling. Use Retry on the library's Folder tab to watch again";
+
+        return CodedEvent(Info, MessageEventCode.FolderWatchFallback, title, subtitle,
+            new FolderWatchFallbackEventBodyDto(Info, title, subtitle, libraryId, libraryName, folder, reason));
     }
 
     /// <param name="scheduledForUtc">Pass the same value given to Hangfire. A later retime can move the job, ScanRescheduled carries the new time</param>
@@ -743,6 +853,54 @@ public static class MessageFactory
         });
     }
 
+    public static SignalRMessageDto DebugExportReadyEvent(string exportId, long bytes)
+    {
+        const string title = "Debug export ready";
+
+        return CodedEvent(Info, MessageEventCode.DebugExportReady, title, exportId,
+            new DebugExportReadyEventBodyDto(Info, title, exportId, exportId, bytes));
+    }
+
+    /// <summary>
+    /// This is a one time event for a ManualMigration to inform of status
+    /// </summary>
+    public static SignalRMessageDto ImageMigrationSummaryEvent(int corrected, int deleted, long bytesSaved, int missing, int unreadable)
+    {
+        const string title = "Image migration finished";
+        var subtitle = $"Cleaned up {corrected} images, deleted {deleted} and saved {bytesSaved} bytes. {missing} were missing and {unreadable} could not be read";
+
+        return CodedEvent(Info, MessageEventCode.ImageMigrationSummary, title, subtitle,
+            new ImageCleanupSummaryEventBodyDto(Info, title, subtitle, corrected, deleted, bytesSaved, missing, unreadable));
+    }
+
+    public static SignalRMessageDto MediaConversionSummaryEvent(int corrected, int deleted, long bytesSaved, int missing, int unreadable)
+    {
+        const string title = "Media conversion finished";
+        var subtitle = $"Cleaned up {corrected} images, deleted {deleted} and saved {bytesSaved} bytes. {missing} were missing and {unreadable} could not be read";
+
+        return CodedEvent(Info, MessageEventCode.MediaConversionSummary, title, subtitle,
+            new ImageCleanupSummaryEventBodyDto(Info, title, subtitle, corrected, deleted, bytesSaved, missing, unreadable));
+    }
+
+    public static SignalRMessageDto BookmarkDirectoryMovedEvent(string path, int moved, int skipped)
+    {
+        const string title = "Bookmarks moved";
+        var subtitle = $"Moved {moved} bookmark files to {path}. {skipped} were left in the old folder because the name was taken";
+
+        var name = skipped > 0 ? Error : Info;
+
+        return CodedEvent(name, MessageEventCode.BookmarkDirectoryMoved, title, subtitle,
+            new BookmarkDirectoryMovedEventBodyDto(name, title, subtitle, path, moved, skipped));
+    }
+
+    public static SignalRMessageDto DebugExportFailedEvent(string exportId, string error)
+    {
+        const string title = "Debug export failed";
+
+        return CodedEvent(Error, MessageEventCode.DebugExportFailed, title, error,
+            new DebugExportFailedEventBodyDto(Error, title, error, exportId, error));
+    }
+
     public static SignalRMessageDto WordCountFailedEvent(int libraryId, int seriesId, string seriesName, string filePath)
     {
         const string title = "There was an issue counting words on an epub";
@@ -758,6 +916,26 @@ public static class MessageFactory
             SeriesName = seriesName,
             FilePath = filePath,
         });
+    }
+
+    /// <summary>Error when the check failed, so the widget shows it. Silent when kepub works or was unticked on purpose</summary>
+    public static SignalRMessageDto KepubifyCheckedEvent(KepubifyStatusDto status)
+    {
+        var failed = status.Status == KepubifyCheckStatus.NotSupported && status.Reason != KepubifyOffReason.Disabled;
+        var name = failed ? Error : Info;
+        var title = failed ? "Kepubify is off" : "Kepubify checked";
+        var subtitle = status.Reason switch
+        {
+            KepubifyOffReason.FileMissing => $"{status.Path} does not exist. Books sync to Kobo as plain epub",
+            KepubifyOffReason.HashMismatch => $"{status.Path} does not match any known kepubify release, so the kepub setting was turned off. Books sync to Kobo as plain epub",
+            KepubifyOffReason.VersionCheckFailed => $"{status.Path} did not report a kepubify version. Books sync to Kobo as plain epub",
+            KepubifyOffReason.Disabled => "Kepubify is unticked in settings. Books sync to Kobo as plain epub",
+            _ => $"Using {status.Path}",
+        };
+
+        return CodedEvent(name, MessageEventCode.KepubifyChecked, title, subtitle,
+            new KepubifyCheckedEventBodyDto(name, title, subtitle, status),
+            failed ? MessageEventPriority.Error : MessageEventPriority.Silent);
     }
 
     #endregion
@@ -877,6 +1055,30 @@ public static class MessageFactory
     }
 
     /// <summary>
+    /// Covers and word count of a library scan, sent once processing is done. Counts are series, progress is weighted by pages
+    /// </summary>
+    /// <remarks>This allows for better progress on Event Widget for last phase, whereas WordCount Analysis sends per-page 0-1 progress</remarks>
+    public static SignalRMessageDto LibraryScanFinishingEvent(int libraryId, string libraryName, int seriesFinished, int seriesTotal,
+        float progress)
+    {
+        return new SignalRMessageDto()
+        {
+            Name = ScanProgress,
+            Priority = MessageEventPriority.Activity,
+            Code = MessageEventCode.ScanFinishing,
+            Title = "Finishing up",
+            SubTitle = string.Empty,
+            EventType = ProgressEventType.Updated,
+            Progress = ProgressType.Determinate,
+            Body = new LibraryScanProgressEventBodyDto(libraryId, progress, seriesTotal - seriesFinished, seriesTotal)
+            {
+                SeriesName = string.Empty,
+                LibraryName = libraryName,
+            }
+        };
+    }
+
+    /// <summary>
     /// Closes the <see cref="ScanProgress"/> step of a library or series scan with what the scan changed
     /// </summary>
     public static SignalRMessageDto LibraryScanEndedEvent(LibraryScanEndedEventBodyDto summary, string seriesName = "")
@@ -976,31 +1178,18 @@ public static class MessageFactory
         };
     }
 
-    public static SignalRMessageDto ConvertBookmarksProgressEvent(float progress, string eventType)
+    public static SignalRMessageDto ConvertMediaProgressEvent(float progress, string eventType, string subtitle = "",
+        int? current = null, int? total = null)
     {
         return new SignalRMessageDto()
         {
-            Name = ConvertBookmarksProgress,
+            Name = ConvertMediaProgress,
             Priority = MessageEventPriority.Activity,
-            Title = "Converting Bookmarks",
-            SubTitle = string.Empty,
+            Title = "Converting Media",
+            SubTitle = subtitle,
             EventType = eventType,
             Progress = ProgressType.Determinate,
-            Body = new ConvertBookmarksProgressEventBodyDto(progress, DateTime.Now)
-        };
-    }
-
-    public static SignalRMessageDto ConvertCoverProgressEvent(float progress, string eventType)
-    {
-        return new SignalRMessageDto()
-        {
-            Name = ConvertCoversProgress,
-            Priority = MessageEventPriority.Activity,
-            Title = "Converting Covers",
-            SubTitle = string.Empty,
-            EventType = eventType,
-            Progress = ProgressType.Determinate,
-            Body = new ConvertCoverProgressEventBodyDto(progress, DateTime.Now)
+            Body = new ConvertMediaProgressEventBodyDto(progress, DateTime.Now, current, total)
         };
     }
 
@@ -1015,6 +1204,20 @@ public static class MessageFactory
             Progress = ProgressType.None,
             EventType = ProgressEventType.Single,
             Body = new ScrobblingKeyExpiredEventBodyDto(provider)
+        };
+    }
+
+    public static SignalRMessageDto ScrobbleSyncCompletedEvent(int sentCount, int failedCount)
+    {
+        return new SignalRMessageDto
+        {
+            Name = ScrobbleSyncCompleted,
+            Priority = MessageEventPriority.Action,
+            Title = "Scrobbling finished",
+            SubTitle = $"{sentCount} sent, {failedCount} failed",
+            Progress = ProgressType.None,
+            EventType = ProgressEventType.Single,
+            Body = new ScrobbleSyncCompletedEventBodyDto(sentCount, failedCount)
         };
     }
 

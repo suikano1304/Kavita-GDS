@@ -22,7 +22,7 @@ public class ManualMigrateKoreanSearchNormalizationBackfill : ManualMigration
 
     private const int BatchSize = 500;
 
-    protected override async Task ExecuteAsync(DataContext context, ILogger<Program> logger)
+    protected override async Task ExecuteAsync(DataContext context, ILogger logger)
     {
         await BackfillSeriesAsync(context, logger);
         await BackfillChaptersAsync(context, logger);
@@ -34,7 +34,7 @@ public class ManualMigrateKoreanSearchNormalizationBackfill : ManualMigration
         await BackfillCollectionsAsync(context, logger);
     }
 
-    private static async Task BackfillSeriesAsync(DataContext context, ILogger<Program> logger)
+    private static async Task BackfillSeriesAsync(DataContext context, ILogger logger)
     {
         var total = 0;
         var ids = await context.Series.Select(s => s.Id).ToListAsync();
@@ -53,7 +53,7 @@ public class ManualMigrateKoreanSearchNormalizationBackfill : ManualMigration
         logger.LogInformation("[ManualMigrateKoreanSearchNormalizationBackfill] Backfilled {Count} Series", total);
     }
 
-    private static async Task BackfillChaptersAsync(DataContext context, ILogger<Program> logger)
+    private static async Task BackfillChaptersAsync(DataContext context, ILogger logger)
     {
         var total = 0;
         var ids = await context.Chapter.Select(c => c.Id).ToListAsync();
@@ -71,7 +71,7 @@ public class ManualMigrateKoreanSearchNormalizationBackfill : ManualMigration
         logger.LogInformation("[ManualMigrateKoreanSearchNormalizationBackfill] Backfilled {Count} Chapters", total);
     }
 
-    private static async Task BackfillLibrariesAsync(DataContext context, ILogger<Program> logger)
+    private static async Task BackfillLibrariesAsync(DataContext context, ILogger logger)
     {
         var libraries = await context.Library.ToListAsync();
         foreach (var l in libraries)
@@ -83,7 +83,7 @@ public class ManualMigrateKoreanSearchNormalizationBackfill : ManualMigration
         logger.LogInformation("[ManualMigrateKoreanSearchNormalizationBackfill] Backfilled {Count} Libraries", libraries.Count);
     }
 
-    private static async Task BackfillTagsAsync(DataContext context, ILogger<Program> logger)
+    private static async Task BackfillTagsAsync(DataContext context, ILogger logger)
     {
         var tags = await context.Tag.ToListAsync();
         foreach (var t in tags)
@@ -95,7 +95,7 @@ public class ManualMigrateKoreanSearchNormalizationBackfill : ManualMigration
         logger.LogInformation("[ManualMigrateKoreanSearchNormalizationBackfill] Backfilled {Count} Tags", tags.Count);
     }
 
-    private static async Task BackfillGenresAsync(DataContext context, ILogger<Program> logger)
+    private static async Task BackfillGenresAsync(DataContext context, ILogger logger)
     {
         var genres = await context.Genre.ToListAsync();
         foreach (var g in genres)
@@ -107,7 +107,7 @@ public class ManualMigrateKoreanSearchNormalizationBackfill : ManualMigration
         logger.LogInformation("[ManualMigrateKoreanSearchNormalizationBackfill] Backfilled {Count} Genres", genres.Count);
     }
 
-    private static async Task BackfillPeopleAsync(DataContext context, ILogger<Program> logger)
+    private static async Task BackfillPeopleAsync(DataContext context, ILogger logger)
     {
         var people = await context.Person.Include(p => p.Aliases).ToListAsync();
         foreach (var p in people)
@@ -123,7 +123,7 @@ public class ManualMigrateKoreanSearchNormalizationBackfill : ManualMigration
         logger.LogInformation("[ManualMigrateKoreanSearchNormalizationBackfill] Backfilled {Count} People", people.Count);
     }
 
-    private static async Task BackfillReadingListsAsync(DataContext context, ILogger<Program> logger)
+    private static async Task BackfillReadingListsAsync(DataContext context, ILogger logger)
     {
         var readingLists = await context.ReadingList.ToListAsync();
         foreach (var rl in readingLists)
@@ -135,7 +135,7 @@ public class ManualMigrateKoreanSearchNormalizationBackfill : ManualMigration
         logger.LogInformation("[ManualMigrateKoreanSearchNormalizationBackfill] Backfilled {Count} ReadingLists", readingLists.Count);
     }
 
-    private static async Task BackfillCollectionsAsync(DataContext context, ILogger<Program> logger)
+    private static async Task BackfillCollectionsAsync(DataContext context, ILogger logger)
     {
         var collections = await context.AppUserCollection.ToListAsync();
         foreach (var c in collections)

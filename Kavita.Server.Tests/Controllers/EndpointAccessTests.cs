@@ -17,9 +17,12 @@ public class EndpointAccessTests
         ["seriesId"] = typeof(SeriesAccessAttribute),
         ["volumeId"] = typeof(VolumeAccessAttribute),
         ["chapterId"] = typeof(ChapterAccessAttribute),
+        ["bookId"] = typeof(ChapterAccessAttribute), // Kobo
+        ["thumbnailId"] = typeof(ChapterAccessAttribute), // Kobo
         ["libraryId"] = typeof(LibraryAccessAttribute),
         ["personId"] = typeof(PersonAccessAttribute),
         ["readingListId"] = typeof(ReadingListAccessAttribute),
+        ["collectionId"] = typeof(CollectionTagAccessAttribute)
     };
 
     private static readonly HashSet<string> EntityIdPropertyNames = new(
@@ -62,6 +65,7 @@ public class EndpointAccessTests
         ["StatsController.GetReadingHistoryItemsForSeries(Int32, String, UserParams):seriesId"] = "Query filtered to the caller's own reading sessions",
         ["UsersController.HasLibraryAccess(Int32):libraryId"] = "Compares against the caller's own libraries",
         ["UsersController.HasReadingProgress(Int32):libraryId"] = "Only reads the library type, progress is the caller's own",
+        ["KoboController.GetPrices(String):bookIds"] = "No access check needed. Bounces empty dtos back",
     };
 
     // Key: Controller.Action(paramTypes):Dto.Property. An entry means a human reviewed it, not that it is safe
@@ -82,6 +86,8 @@ public class EndpointAccessTests
         ["CblController.UpdateRemapRule(Int32, UpdateRemapRuleDto):UpdateRemapRuleDto.SeriesId"] = "IsAccessibleRemapTarget: series access, volume and chapter must belong to it",
         ["CblController.UpdateRemapRule(Int32, UpdateRemapRuleDto):UpdateRemapRuleDto.VolumeId"] = "IsAccessibleRemapTarget: series access, volume and chapter must belong to it",
         ["CollectionController.AddToMultipleSeries(CollectionTagBulkAddDto):CollectionTagBulkAddDto.SeriesIds"] = "HasAccessToSeries (all ids) in body",
+        ["CollectionController.DeleteMultipleCollections(DeleteCollectionsDto):DeleteCollectionsDto.CollectionIds"] = "Filters on user object so can't delete others",
+        ["CollectionController.PromoteMultipleCollections(PromoteCollectionsDto):PromoteCollectionsDto.CollectionIds"] = "Correctly checked in the body",
         ["DeviceController.SendSeriesToDevice(SendSeriesToEmailDeviceDto):SendSeriesToEmailDeviceDto.SeriesId"] = "HasAccessToSeries in body",
         ["DeviceController.SendToDevice(SendToEmailDeviceDto):SendToEmailDeviceDto.ChapterIds"] = "DeviceService.SendTo HasAccessToAllChapters",
         ["DownloadController.GetBulkReadingListSize(BulkReadingListSizeRequest):BulkReadingListSizeRequest.ReadingListIds"] = "Repo GetFilesizesAsync is scoped by userId",

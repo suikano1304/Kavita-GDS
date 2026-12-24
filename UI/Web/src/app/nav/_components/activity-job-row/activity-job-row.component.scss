@@ -57,6 +57,19 @@
   height: 0.5rem;
   border-radius: 999px;
   background-color: var(--event-widget-done-dot-color);
+
+  &.failed {
+    background-color: var(--event-widget-error-dot-color);
+  }
+
+  &.warning {
+    background-color: var(--event-widget-warning-dot-color);
+  }
+}
+
+.no-series .fa-triangle-exclamation {
+  padding-top: 0.125rem;
+  color: var(--event-widget-warning-dot-color);
 }
 
 .bars {
@@ -97,9 +110,21 @@
   font-size: 0.75rem;
   line-height: 1.45;
   color: var(--event-widget-muted-text-color);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  word-wrap: break-word;
+}
+
+.missing-roots {
+  overflow-wrap: anywhere;
+
+  .fa-triangle-exclamation {
+    padding-top: 0.125rem;
+    color: var(--event-widget-action-icon-color);
+  }
+
+  .library-link {
+    font-size: inherit;
+    line-height: inherit;
+  }
 }
 
 .problem-files {

@@ -13,6 +13,7 @@ using Kavita.Common;
 using Kavita.Common.EnvironmentInfo;
 using Kavita.Common.Extensions;
 using Kavita.Models.Constants;
+using Kavita.Models.DTOs.KavitaPlus;
 using Kavita.Models.DTOs.KavitaPlus.License;
 using Kavita.Models.DTOs.SignalR;
 using Kavita.Models.Entities.Enums;
@@ -399,7 +400,7 @@ public class LicenseService(
         return await kavitaPlusApiService.GetProducts(ct);
     }
 
-    public async Task<string?> RenewLicense(RenewKavitaPlusLicenseDto dto, CancellationToken ct)
+    public async Task<KPlusResult<RenewSubscriptionResponseDto>> RenewLicense(RenewKavitaPlusLicenseDto dto, CancellationToken ct)
     {
         return await kavitaPlusApiService.RenewLicenseAsync(dto, ct);
     }
@@ -457,7 +458,8 @@ public class LicenseService(
             .LastOrDefault()
             ?.UpdateVersion;
 
-        licenseInfo.IsValidVersion = !string.IsNullOrEmpty(lastSupportedVersion) && new Version(lastSupportedVersion) <= BuildInfo.Version;
+        // No release data means GitHub is unreachable, not that this install is out of date
+        licenseInfo.IsValidVersion = string.IsNullOrEmpty(lastSupportedVersion) || new Version(lastSupportedVersion) <= BuildInfo.Version;
 
         licenseInfo.HasLicense = hasLicense;
         licenseInfo.InstallId = HashUtil.ServerToken();

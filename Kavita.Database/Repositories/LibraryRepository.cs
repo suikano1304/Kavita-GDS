@@ -292,30 +292,25 @@ public class LibraryRepository(DataContext context, IMapper mapper) : ILibraryRe
         return await context.Series.AnyAsync(s => normalized.Contains(s.FolderPath), ct);
     }
 
+    public async Task<bool> HasAnySeriesAsync(int libraryId, CancellationToken ct = default)
+    {
+        return await context.Series.AnyAsync(s => s.LibraryId == libraryId, ct);
+    }
+
+    public async Task SaveScanInfoAsync(int libraryId, LibraryScanInfo scanInfo, CancellationToken ct = default)
+    {
+        await context.Library
+            .Where(l => l.Id == libraryId)
+            .ExecuteUpdateAsync(s => s.SetProperty(l => l.ScanInfo, scanInfo), ct);
+    }
+
     public Task<string?> GetLibraryCoverImageAsync(int libraryId, CancellationToken ct = default)
     {
         return context.Library
             .Where(l => l.Id == libraryId)
-            .Select(l => l.CoverImage)
+            .Select(c => c.CoverImageFile!.FileName)
             .SingleOrDefaultAsync(ct);
 
-    }
-
-    public async Task<IList<string>> GetAllCoverImagesAsync(CancellationToken ct = default)
-    {
-        return (await context.ReadingList
-            .Select(t => t.CoverImage)
-            .Where(t => !string.IsNullOrEmpty(t))
-            .ToListAsync(ct))!;
-    }
-
-    public async Task<IList<Library>> GetAllWithCoversInDifferentEncoding(EncodeFormat encodeFormat,
-        CancellationToken ct = default)
-    {
-        var extension = encodeFormat.GetExtension();
-        return await context.Library
-            .Where(c => !string.IsNullOrEmpty(c.CoverImage) && !c.CoverImage.EndsWith(extension))
-            .ToListAsync(ct);
     }
 
     public async Task<bool> GetAllowsScrobblingBySeriesId(int seriesId, CancellationToken ct = default)

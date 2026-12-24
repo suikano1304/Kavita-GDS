@@ -27,8 +27,9 @@ RUN apt-get update \
   && apt-get install -y libicu-dev libgdiplus curl tzdata libjemalloc2 fontconfig sqlite3 \
   && rm -rf /var/lib/apt/lists/*
 
+RUN apt-get update && apt-get install -y --no-install-recommends librsvg2-bin fonts-nanum && rm -rf /var/lib/apt/lists/*
+
 COPY --from=copytask /Kavita /kavita
-COPY Kavita.Server/config/appsettings.json /tmp/config/appsettings.json
 
 COPY entrypoint.sh /entrypoint.sh
 RUN chmod +x /entrypoint.sh

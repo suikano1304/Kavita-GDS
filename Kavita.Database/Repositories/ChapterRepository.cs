@@ -12,6 +12,7 @@ using Kavita.Database.Extensions;
 using Kavita.Models.Constants;
 using Kavita.Models.DTOs;
 using Kavita.Models.DTOs.KavitaPlus.Scrobble;
+using Kavita.Models.DTOs.Kobo;
 using Kavita.Models.DTOs.Metadata;
 using Kavita.Models.DTOs.Reader;
 using Kavita.Models.DTOs.SeriesDetail;
@@ -19,6 +20,8 @@ using Kavita.Models.Entities;
 using Kavita.Models.Entities.Enums;
 using Kavita.Models.Entities.Metadata;
 using Kavita.Models.Extensions;
+using Kavita.Models.Reading;
+using Kavita.Models.DTOs.Theme;
 using Microsoft.EntityFrameworkCore;
 
 namespace Kavita.Database.Repositories;
@@ -39,6 +42,74 @@ public class ChapterRepository(DataContext context, IMapper mapper) : IChapterRe
     public void Remove(IList<Chapter> chapters)
     {
         context.Chapter.RemoveRange(chapters);
+    }
+
+    public async Task MoveUserDataAsync(int fromChapterId, int toChapterId, int toVolumeId, CancellationToken ct = default)
+    {
+        var progress = await context.AppUserProgresses.AsNoTracking()
+            .Where(p => p.ChapterId == fromChapterId || p.ChapterId == toChapterId)
+            .Select(p => new { p.Id, p.AppUserId, p.ChapterId, p.PagesRead })
+            .ToListAsync(ct);
+        var progressLosers = progress
+            .GroupBy(p => p.AppUserId)
+            .Where(g => g.Count() > 1)
+            .SelectMany(g => g.OrderByDescending(p => p.PagesRead).ThenBy(p => p.ChapterId == fromChapterId).Skip(1))
+            .Select(p => p.Id)
+            .ToList();
+        await context.AppUserProgresses.Where(p => progressLosers.Contains(p.Id)).ExecuteDeleteAsync(ct);
+        await context.AppUserProgresses.Where(p => p.ChapterId == fromChapterId)
+            .ExecuteUpdateAsync(s => s.SetProperty(p => p.ChapterId, toChapterId), ct);
+
+        var ratings = await context.AppUserChapterRating.AsNoTracking()
+            .Where(r => r.ChapterId == fromChapterId || r.ChapterId == toChapterId)
+            .Select(r => new { r.Id, r.AppUserId, r.LastModifiedUtc })
+            .ToListAsync(ct);
+        var ratingLosers = ratings
+            .GroupBy(r => r.AppUserId)
+            .Where(g => g.Count() > 1)
+            .SelectMany(g => g.OrderByDescending(r => r.LastModifiedUtc).Skip(1))
+            .Select(r => r.Id)
+            .ToList();
+        await context.AppUserChapterRating.Where(r => ratingLosers.Contains(r.Id)).ExecuteDeleteAsync(ct);
+        await context.AppUserChapterRating.Where(r => r.ChapterId == fromChapterId)
+            .ExecuteUpdateAsync(s => s.SetProperty(r => r.ChapterId, toChapterId), ct);
+
+        await context.AppUserBookmark
+            .Where(b => b.ChapterId == fromChapterId && context.AppUserBookmark
+                .Any(o => o.ChapterId == toChapterId && o.AppUserId == b.AppUserId && o.Page == b.Page && o.ImageOffset == b.ImageOffset))
+            .ExecuteDeleteAsync(ct);
+        await context.AppUserBookmark.Where(b => b.ChapterId == fromChapterId)
+            .ExecuteUpdateAsync(s => s.SetProperty(b => b.ChapterId, toChapterId).SetProperty(b => b.VolumeId, toVolumeId), ct);
+
+        await context.ReadingListItem
+            .Where(i => i.ChapterId == fromChapterId && context.ReadingListItem
+                .Any(o => o.ChapterId == toChapterId && o.ReadingListId == i.ReadingListId))
+            .ExecuteDeleteAsync(ct);
+        await context.ReadingListItem.Where(i => i.ChapterId == fromChapterId)
+            .ExecuteUpdateAsync(s => s.SetProperty(i => i.ChapterId, toChapterId).SetProperty(i => i.VolumeId, toVolumeId), ct);
+
+        await context.AppUserAnnotation.Where(a => a.ChapterId == fromChapterId)
+            .ExecuteUpdateAsync(s => s.SetProperty(a => a.ChapterId, toChapterId).SetProperty(a => a.VolumeId, toVolumeId), ct);
+        await context.AppUserTableOfContent.Where(t => t.ChapterId == fromChapterId)
+            .ExecuteUpdateAsync(s => s.SetProperty(t => t.ChapterId, toChapterId).SetProperty(t => t.VolumeId, toVolumeId), ct);
+        await context.AppUserReadingSessionActivityData.Where(d => d.ChapterId == fromChapterId)
+            .ExecuteUpdateAsync(s => s.SetProperty(d => d.ChapterId, toChapterId).SetProperty(d => d.VolumeId, toVolumeId), ct);
+
+        await context.ReadingListRemapRule.Where(r => r.ChapterId == fromChapterId)
+            .ExecuteUpdateAsync(s => s.SetProperty(r => r.ChapterId, toChapterId).SetProperty(r => r.VolumeId, toVolumeId), ct);
+
+        await context.ScrobbleEvent.Where(e => e.ChapterId == fromChapterId)
+            .ExecuteUpdateAsync(s => s.SetProperty(e => e.ChapterId, toChapterId), ct);
+        await context.ScrobbleError.Where(e => e.ChapterId == fromChapterId)
+            .ExecuteUpdateAsync(s => s.SetProperty(e => e.ChapterId, toChapterId), ct);
+
+        await context.ScrobbleRuleHistory
+            .Where(h => h.ChapterId == fromChapterId && context.ScrobbleRuleHistory
+                .Any(o => o.ChapterId == toChapterId && o.AppUserId == h.AppUserId && o.Provider == h.Provider
+                          && o.RuleKind == h.RuleKind && o.SeriesId == h.SeriesId))
+            .ExecuteDeleteAsync(ct);
+        await context.ScrobbleRuleHistory.Where(h => h.ChapterId == fromChapterId)
+            .ExecuteUpdateAsync(s => s.SetProperty(h => h.ChapterId, toChapterId), ct);
     }
 
     public async Task<IList<Chapter>> GetChaptersByIdsAsync(IList<int> chapterIds,
@@ -88,6 +159,7 @@ public class ChapterRepository(DataContext context, IMapper mapper) : IChapterRe
                     .FirstOrDefault(),
                 SeriesName = series.Name,
                 series.LibraryId,
+                SeriesPublicationStatus = (PublicationStatus?) series.Metadata.PublicationStatus,
                 LibraryType = context.Library
                     .Where(l => l.Id == series.LibraryId)
                     .OrderBy(l => l.Id)
@@ -114,7 +186,8 @@ public class ChapterRepository(DataContext context, IMapper mapper) : IChapterRe
             LibraryId = data.LibraryId,
             Pages = data.Pages,
             ChapterTitle = data.TitleName,
-            LibraryType = data.LibraryType
+            LibraryType = data.LibraryType,
+            SeriesPublicationStatus = data.SeriesPublicationStatus
         };
     }
 
@@ -194,38 +267,8 @@ public class ChapterRepository(DataContext context, IMapper mapper) : IChapterRe
     {
         return await context.Chapter
             .Where(c => c.Id == chapterId)
-            .Select(c => c.CoverImage)
+            .Select(c => c.CoverImageFile!.FileName)
             .SingleOrDefaultAsync(ct);
-    }
-
-    public async Task<IList<string>> GetAllCoverImagesAsync(CancellationToken ct = default)
-    {
-        return (await context.Chapter
-            .Select(c => c.CoverImage)
-            .Where(t => !string.IsNullOrEmpty(t))
-            .ToListAsync(ct))!;
-    }
-
-    public async Task<IList<Chapter>> GetAllChaptersWithCoversInDifferentEncoding(EncodeFormat format,
-        CancellationToken ct = default)
-    {
-        var extension = format.GetExtension();
-        return await context.Chapter
-            .Where(c => !string.IsNullOrEmpty(c.CoverImage)  && !c.CoverImage.EndsWith(extension))
-            .ToListAsync(ct);
-    }
-
-    /// <summary>
-    /// Returns cover images for locked chapters
-    /// </summary>
-    /// <returns></returns>
-    public async Task<IEnumerable<string>> GetCoverImagesForLockedChaptersAsync(CancellationToken ct = default)
-    {
-        return (await context.Chapter
-            .Where(c => c.CoverImageLocked)
-            .Select(c => c.CoverImage)
-            .Where(t => !string.IsNullOrEmpty(t))
-            .ToListAsync(ct))!;
     }
 
     /// <summary>
@@ -283,7 +326,8 @@ public class ChapterRepository(DataContext context, IMapper mapper) : IChapterRe
             .Include(c => c.Volume);
     }
 
-    public async Task<IList<Chapter>> GetAllChaptersForSeries(int seriesId, CancellationToken ct = default)
+    public async Task<IList<Chapter>> GetAllChaptersForSeriesAsync(int seriesId, ChapterIncludes includes = ChapterIncludes.None,
+        CancellationToken ct = default)
     {
         return await context.Chapter
             .Where(c => c.Volume.SeriesId == seriesId)
@@ -291,6 +335,7 @@ public class ChapterRepository(DataContext context, IMapper mapper) : IChapterRe
             .Include(c => c.Volume)
             .Include(c => c.People)
             .ThenInclude(cp => cp.Person)
+            .Includes(includes)
             .ToListAsync(ct);
     }
 
@@ -344,33 +389,22 @@ public class ChapterRepository(DataContext context, IMapper mapper) : IChapterRe
             .ToListAsync(ct);
     }
 
-    public async Task<ChapterDto?> GetCurrentlyReadingChapterAsync(int seriesId, int userId, CancellationToken ct = default)
+    public async Task<IList<int>> GetActiveReadingChapterIdsAsync(CancellationToken ct = default)
     {
-        var chapterWithProgress = await context.AppUserProgresses
-            .Where(p => p.AppUserId == userId)
-            .Join(
-                context.Chapter
-                    .Include(c => c.Volume)
-                    .Include(c => c.Files),
-                p => p.ChapterId,
-                c => c.Id,
-                (p, c) => new { Chapter = c, p.PagesRead }
-            )
-            .Where(x => x.Chapter.Volume.SeriesId == seriesId)
-            .Where(x => x.Chapter.Volume.Number != ParserConstants.LooseLeafVolumeNumber)
-            .Where(x => x.PagesRead > 0 && x.PagesRead < x.Chapter.Pages)
-            .OrderBy(x => x.Chapter.Volume.Number)
-            .ThenBy(x => x.Chapter.SortOrder)
-            .AsNoTracking()
-            .FirstOrDefaultAsync(ct);
+        return await context.AppUserReadingSession
+            .Where(s => s.IsActive)
+            .SelectMany(s => s.ActivityData.Select(a => a.ChapterId))
+            .Distinct()
+            .ToListAsync(ct);
+    }
 
-        if (chapterWithProgress == null) return null;
-
-        // Map chapter to DTO
-        var dto = mapper.Map<ChapterDto>(chapterWithProgress.Chapter);
-        dto.PagesRead = chapterWithProgress.PagesRead;
-
-        return dto;
+    public async Task<IList<ReadingOrderChapter>> GetReadingOrderAsync(int seriesId, int userId, CancellationToken ct = default)
+    {
+        return await context.Chapter
+            .Where(c => c.Volume.SeriesId == seriesId)
+            .ApplyDefaultChapterOrdering()
+            .ProjectToWithProgress<Chapter, ReadingOrderChapter>(mapper, userId)
+            .ToListAsync(ct);
     }
 
     public async Task<ChapterDto?> GetFirstChapterForSeriesAsync(int seriesId, int userId, CancellationToken ct = default)
@@ -421,6 +455,14 @@ public class ChapterRepository(DataContext context, IMapper mapper) : IChapterRe
         return ids == null ? null : (ids.VolumeId, ids.SeriesId, ids.LibraryId);
     }
 
+    public Task<LibraryType?> GetLibraryTypeAsync(int chapterId, CancellationToken ct = default)
+    {
+        return context.Chapter
+            .Where(c => c.Id == chapterId)
+            .Select(c => (LibraryType?) c.Volume.Series.Library.Type)
+            .FirstOrDefaultAsync(ct);
+    }
+
     public async Task<int?> GetSeriesIdForChapter(int chapterId, CancellationToken ct = default)
     {
         return await context.Chapter
@@ -434,6 +476,76 @@ public class ChapterRepository(DataContext context, IMapper mapper) : IChapterRe
         return await context.Chapter
             .Where(c => c.Volume.SeriesId == seriesId && chapterIds.Contains(c.Id))
             .Select(chp => chp.Id)
+            .ToListAsync(ct);
+    }
+
+    public Task<MetadataProvider?> GetEffectiveMetadataProviderAsync(int chapterId, CancellationToken ct = default)
+    {
+        return context.Chapter
+            .Where(c => c.Id == chapterId)
+            .Select(c => c.Volume.Series)
+            .Select(s => (MetadataProvider?)(s.MetadataProviderOverride ?? s.Library.MetadataProvider))
+            .FirstOrDefaultAsync(ct);
+    }
+
+    public async Task<KoboRecommendationResponseDto> GetKoboRecommendationAsync(int userId, int chapterId, CancellationToken ct = default)
+    {
+        const int maxRecommendationCount = 25;
+
+        var seriesId = await GetSeriesIdForChapter(chapterId, ct);
+        var syncPreferences = await context.AppUserPreferences.Where(p => p.AppUserId == userId)
+            .Select(p => p.KoboSyncPreferences)
+            .FirstAsync(ct);
+        // Kobo only displays non-owned recommendations. We require a collection to add them to later
+        if (!syncPreferences.HasManagedCollection)
+        {
+            return KoboRecommendationResponseDto.Empty;
+        }
+
+        var ageRestriction = await context.AppUser.GetUserAgeRestriction(userId, ct);
+
+        var chapterIds = await context.ExternalRecommendation
+            .Where(r => r.ExternalSeriesMetadatas.Any(sm => sm.SeriesId == seriesId))
+            .Where(r => r.SeriesId != null)
+            .Select(r => r.SeriesId)
+            .Distinct()
+            .Select(s => context.Chapter
+                .Where(c => c.Volume.SeriesId == s)
+                .OrderBy(c => c.Volume.MinNumber == ParserConstants.LooseLeafVolumeNumber ||
+                              c.Volume.MinNumber == ParserConstants.SpecialVolumeNumber ? 1 : 0)
+                .ThenBy(c => c.Volume.MinNumber == ParserConstants.SpecialVolumeNumber ? 1 : 0)
+                .ThenBy(c => c.IsSpecial ? 1 : 0)
+                .ThenBy(c => c.Volume.MinNumber)
+                .ThenBy(c => c.SortOrder)
+                .First())
+            .Take(maxRecommendationCount)
+            .RestrictByLibrary(context.Library.GetUserLibraries(userId))
+            .RestrictAgainstAgeRestriction(ageRestriction)
+            .Select(c => c.Id)
+            .ToListAsync(ct);
+
+        var chapters = await context.Chapter
+            .Where(c => chapterIds.Contains(c.Id))
+            .ProjectTo<KoboBookRecommendationDto>(mapper.ConfigurationProvider)
+            .ToListAsync(ct);
+
+        return new KoboRecommendationResponseDto
+        {
+            CurrentPageIndex = 0,
+            ItemCount = chapters.Count,
+            ItemsPerPage = maxRecommendationCount,
+            TotalItemCount = chapters.Count,
+            TotalPageCount = 1,
+            VersionCode = 2,
+            Items = [.. chapters.Select(r => new KoboBookWrapperDto<KoboBookRecommendationDto> { Book = r })]
+        };
+    }
+
+    public Task<List<KoboReviewDto>> GetKoboExternalReviewsAsync(int chapterId, CancellationToken ct = default)
+    {
+        return context.ExternalReview
+            .Where(r => r.ChapterId == chapterId)
+            .ProjectTo<KoboReviewDto>(mapper.ConfigurationProvider)
             .ToListAsync(ct);
     }
 
@@ -529,5 +641,13 @@ public class ChapterRepository(DataContext context, IMapper mapper) : IChapterRe
             .ThenInclude(v => v.Series)
             .ThenInclude(s => s.Metadata)
             .ToListAsync(ct);
+    }
+
+    public async Task<ColorScapeDto?> GetColorScapeAsync(int chapterId, CancellationToken ct = default)
+    {
+        return await context.Chapter
+            .Where(c => c.Id == chapterId && c.CoverImageFile != null)
+            .Select(c => new ColorScapeDto(c.CoverImageFile!.PrimaryColor, c.CoverImageFile.SecondaryColor))
+            .FirstOrDefaultAsync(ct);
     }
 }

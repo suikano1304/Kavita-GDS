@@ -145,7 +145,7 @@ public class OpdsDownloadTests
         var userContext = Substitute.For<IUserContext>();
         userContext.GetUserIdOrThrow().Returns(7);
         var services = new ServiceCollection().AddSingleton(userContext).BuildServiceProvider();
-        return new OpdsController(uow, new DownloadService(), directory, cache, reader,
+        return new OpdsController(uow, new DownloadService(cache, Substitute.For<ILocalizationService>(), directory), directory, cache, reader,
             Substitute.For<ILocalizationService>(), Substitute.For<IOpdsService>(),
             new OpdsPrefetchService(services.GetRequiredService<IServiceScopeFactory>(), Substitute.For<ILogger<OpdsPrefetchService>>()))
         {

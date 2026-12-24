@@ -35,7 +35,7 @@ public class ScanFolderTests
         });
         var controller = new LibraryController(directory, Substitute.For<ILogger<LibraryController>>(),
             Substitute.For<IMapper>(), scheduler, uow, Substitute.For<IEventHub>(),
-            Substitute.For<ILibraryWatcher>(), Substitute.For<IEasyCachingProviderFactory>(),
+            Substitute.For<IFolderWatchService>(),
             Substitute.For<ILocalizationService>())
         {
             ControllerContext = new ControllerContext {HttpContext = new DefaultHttpContext()}
@@ -47,9 +47,6 @@ public class ScanFolderTests
         });
         Assert.IsType<OkResult>(response);
 
-        await scheduler.Received(1).EnqueueScanFolderAsync(Arg.Is<ScanFolderRequest>(request =>
-            request.Folder == "/library/completed/category" &&
-            request.ChangedPath == "/library/completed/category/series-a" &&
-            request.AbortOnNoSeriesMatch == abort), TimeSpan.Zero);
+        await scheduler.Received(1).EnqueueScanFolderFromApiAsync("/library/completed/category/series-a", abort);
     }
 }

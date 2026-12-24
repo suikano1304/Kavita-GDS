@@ -31,12 +31,18 @@ public class BookParser(IDirectoryService directoryService, IBookService bookSer
                 Volumes = Parser.ParseVolume(fileName, type),
                 HasEndMarker = Parser.HasEndMarker(fileName)
             };
+
+            // Assume file is not part of a series
+            if (string.IsNullOrEmpty(info.Series))
+            {
+                info.Series = Parser.CleanTitle(fileName, type is LibraryType.Comic);
+            }
         }
 
         info.ComicInfo = comicInfo;
 
         // We need a special piece of code to override the Series IF there is a special marker in the filename for epub files
-        if (info.IsSpecial && info.Volumes is "0" or "0.0" && info.ComicInfo.Series != info.Series)
+        if (info.IsSpecial && info.Volumes is "0" or "0.0" && !string.IsNullOrEmpty(info.ComicInfo?.Series) && info.ComicInfo.Series != info.Series)
         {
             info.Series = info.ComicInfo.Series;
         }
@@ -52,8 +58,7 @@ public class BookParser(IDirectoryService directoryService, IBookService bookSer
 
             if (string.IsNullOrEmpty(info.ComicInfo?.Volume) && hasVolumeInTitle && (hasVolumeInSeries || string.IsNullOrEmpty(info.Series)))
             {
-                // NOTE: I'm not sure the comment is true. I've never seen this triggered
-                // This is likely a light novel for which we can set series from parsed title
+                // An epub with no series metadata gets its title as the series: "Overlord Vol. 3" becomes series "Overlord", volume 3
                 info.Series = Parser.ParseSeries(info.Title, type);
                 info.Volumes = parsedVolumeFromTitle;
             }

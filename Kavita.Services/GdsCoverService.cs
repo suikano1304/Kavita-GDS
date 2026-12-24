@@ -178,7 +178,7 @@ public sealed class GdsCoverService(
         firstFile.UpdateLastModified();
     }
 
-    private static bool NeedsColorSpace(IHasCoverImage? entity, bool force)
+    private static bool NeedsColorSpace(IGdsCover? entity, bool force)
     {
         if (entity == null) return false;
         if (force) return true;
@@ -316,8 +316,15 @@ public sealed class GdsCoverService(
             string coverImage;
             try
             {
-                coverImage = readingItemService.GetCoverImage(file.FilePath,
-                    ImageService.GetChapterFormat(chapter.Id, chapter.VolumeId), file.Format, encodeFormat, coverImageSize);
+                using var opened = readingItemService.OpenCover(file.FilePath, file.Format);
+                var name = ImageService.GetChapterFormat(chapter.Id, chapter.VolumeId);
+                coverImage = opened?.Source switch
+                {
+                    Kavita.Models.Images.ImageSource.FromStream source => imageService.WriteCoverThumbnail(source.Stream, name, directoryService.CoverImageDirectory, encodeFormat, coverImageSize),
+                    Kavita.Models.Images.ImageSource.FromFile source => imageService.WriteCoverThumbnail(source.Path, name, directoryService.CoverImageDirectory, encodeFormat, coverImageSize),
+                    Kavita.Models.Images.ImageSource.FromBytes source => imageService.CreateThumbnailFromBase64(Convert.ToBase64String(source.Data), name, encodeFormat, coverImageSize.GetDimensions().Width),
+                    _ => string.Empty
+                };
             }
             catch (Exception ex) when (ex is KavitaException or InvalidDataException or IOException or InvalidOperationException)
             {

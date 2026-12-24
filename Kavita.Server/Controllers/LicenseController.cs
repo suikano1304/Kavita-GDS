@@ -35,12 +35,15 @@ public class LicenseController(
     public async Task<ActionResult<bool>> HasValidLicense(bool forceCheck = false)
     {
         var ct = HttpContext.RequestAborted;
-        var result = await licenseService.HasActiveLicense(forceCheck, ct);
 
+        // Get current license info
         var licenseInfoProvider = cachingProviderFactory.GetCachingProvider(EasyCacheProfiles.License);
         var cacheValue = await licenseInfoProvider.GetAsync<bool>(LicenseService.CacheKey, ct);
 
-        if (result && !cacheValue.IsNull && !cacheValue.Value)
+        var result = await licenseService.HasActiveLicense(forceCheck, ct);
+
+        // If there is currently a valid license, and no or an invalid before. Schedule tasks
+        if (result && (cacheValue.IsNull || !cacheValue.Value))
         {
             await taskScheduler.ScheduleKavitaPlusTasks(ct);
         }
@@ -213,9 +216,11 @@ public class LicenseController(
     public async Task<ActionResult<string>> RenewLicense(RenewKavitaPlusLicenseDto dto)
     {
         var ct = HttpContext.RequestAborted;
-        var checkoutUrl = await licenseService.RenewLicense(dto, ct);
-        if (!string.IsNullOrEmpty(checkoutUrl)) return Ok(checkoutUrl);
-        return BadRequest(await localizationService.TranslateAsync(UserId, "unable-to-renew-k+"));
+        var result = await licenseService.RenewLicense(dto, ct);
+        if (result.IsSuccess && !string.IsNullOrEmpty(result.Data.CheckoutUrl)) return Ok(result.Data.CheckoutUrl);
+
+        var errorKey = result.ErrorCode == KavitaPlusRegistrationErrorCode.Blocked ? "kavita-plus-blocked" : "unable-to-renew-k+";
+        return BadRequest(await localizationService.TranslateAsync(UserId, errorKey));
     }
 
     /// <summary>
