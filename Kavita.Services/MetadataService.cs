@@ -127,6 +127,12 @@ public class MetadataService(
         }
     }
 
+    internal static bool ShouldWriteGdsCover(IGdsCover target, bool force, DateTime writtenUtc)
+    {
+        var row = target.CoverImageFile;
+        return force || row?.Format == null || row.FileName != target.CoverImage || writtenUtc > row.LastModifiedUtc;
+    }
+
     private string CoverPath(IHasCoverImageFile entity) =>
         directoryService.FileSystem.Path.Join(directoryService.CoverImageDirectory, entity.CoverImageFile?.FileName);
 
@@ -276,7 +282,8 @@ public class MetadataService(
                     {
                         if (GdsCoverService.Preserve(target) || string.IsNullOrWhiteSpace(target.CoverImage)) continue;
                         var path = Path.Join(directoryService.CoverImageDirectory, Path.GetFileName(target.CoverImage));
-                        if (!File.Exists(path) || (!forceUpdate && imageFileService.HasCoverFile(target) && target.CoverImageFile?.FileName == target.CoverImage)) continue;
+                        if (!File.Exists(path)) continue;
+                        if (!ShouldWriteGdsCover(target, forceUpdate, File.GetLastWriteTimeUtc(path))) continue;
                         await imageFileService.SetCoverAsync(target, new ImageSource.FromFile(path),
                             new CoverWrite(ImageOrigin.Scan, Lock: false), commit: false, ct);
                     }

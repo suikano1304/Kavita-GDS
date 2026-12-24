@@ -255,6 +255,19 @@ public sealed class GdsCoverServiceTests : IDisposable
         _readingItemService.DidNotReceive().OpenCover(txt.FilePath, MangaFormat.Text);
     }
 
+    [Fact]
+    public void RegeneratedFileWithSameNameMustUpdateImageMetadata()
+    {
+        var series = CreateSeries(1);
+        series.CoverImage = "series1.webp";
+        var now = DateTime.UtcNow;
+        series.CoverImageFile = new ImageFile { FileName = series.CoverImage, LastModifiedUtc = now };
+        Assert.True(MetadataService.ShouldWriteGdsCover(series, false, now));
+        series.CoverImageFile.Format = default(EncodeFormat);
+        Assert.False(MetadataService.ShouldWriteGdsCover(series, false, now));
+        Assert.True(MetadataService.ShouldWriteGdsCover(series, false, now.AddSeconds(1)));
+    }
+
     private void WriteYamlCover(string fileName, string cover)
     {
         File.WriteAllText(Path.Join(_testDirectory, "kavita.yaml"), $"""
