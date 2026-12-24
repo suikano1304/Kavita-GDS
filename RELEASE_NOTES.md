@@ -6,20 +6,22 @@
 - 혼합 형식의 증분 스캔에서 기존 파일을 보존하고, 동명 작품의 작가가 다르면 구분합니다.
 - SQLite 테이블 재생성 시 기존 한글 검색 데이터와 콘텐츠 수정 시각을 보존합니다.
 - 표지 갱신과 독서 중 페이지 수 보정이 동시에 실행될 때 오래된 값이 저장되지 않도록 했습니다.
+- 처음 열 때 캐시를 두 번 풀던 오류를 수정했습니다.
+- 혼합 포맷에서는 생성 제목 표지보다 실제 이미지를 우선합니다. 사용자가 지정한 표지는 유지합니다.
 
 업그레이드 전 구성 디렉터리와 표지를 백업하세요. 첫 기동에 DB 이전 시간이 필요하며 시작 후 표지 검사가 이어집니다.
 
 ## 검증
 
-서버 테스트 4,576건 통과, 21건 제외. EPUB 읽기 순서, OPDS 이어 읽기, 혼합 포맷 증분 스캔, SQLite 이전과 재시작을 검사했습니다. amd64 및 QEMU 기반 arm64와 arm/v7에서 서버와 웹 UI의 HTTP 200 응답을 확인했습니다. ARM 실기기는 확인하지 않았습니다.
+서버 테스트 4,582건 통과, 21건 제외. EPUB 읽기 순서, OPDS 이어 읽기, 혼합 포맷 증분 스캔, SQLite 이전과 재시작을 검사했습니다. amd64 및 QEMU 기반 arm64와 arm/v7에서 서버와 웹 UI의 HTTP 200 응답을 확인했습니다. ARM 실기기는 확인하지 않았습니다.
 
 ## Docker
 
 `docker pull ghcr.io/suikano1304/kavita-gds:0.9.2.1-1`
 
-빌드 소스 [97e7462d9](https://github.com/suikano1304/Kavita-GDS/commit/97e7462d9fa82a4271e89f7dbcd61dd19a86d1c8)
+빌드 소스 [618fc0f05](https://github.com/suikano1304/Kavita-GDS/commit/618fc0f0535c6dcf936eecff8152585b012d9663)
 
-- index `sha256:edde8034e66fa2d0edaee2928c2abf37d40e5fdbb1f4b6b7990db44bde9e253d`
-- amd64 `sha256:923abd49e02d346521fe62e4bba2654c3ca3ded3308dd3799a81a69afbf1b127`
-- arm64 `sha256:8ef2acab2351817c113fd08bbc115997f6e34eac365df3285a2f248892b82bac`
-- arm `sha256:e31bd843bd7a619cbdc2cb093bd452951ecb914a16aa4415a269b1b8b451ab30`
+- index `sha256:5537578cd6bc8b809cf73f7021690ab1d9828ded3b73add6d699f26a4e96c83b`
+- amd64 `sha256:88642c53aa2893a1a0d10c6d08157e64d99816105f34d15008fd1872baecdd69`
+- arm64 `sha256:c2e8af4ccfebb33e1370c7f7495b827890ea9bf3e930f4760cb17541bca7565d`
+- arm `sha256:35c1d2fd6057907ccb97e0f8dac4a1233aea72f6a7574a53dacecc344faffabf`
