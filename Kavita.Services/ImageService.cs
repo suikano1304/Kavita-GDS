@@ -541,7 +541,10 @@ public class ImageService(ILogger<ImageService> logger, IDirectoryService direct
 
     private static (string BackgroundA, string BackgroundB, string Accent, string Line, string Text) GetTitleCoverPalette(string title)
     {
-        var palettes = new[]
+        return TitlePalettes[SHA256.HashData(Encoding.UTF8.GetBytes(title ?? string.Empty))[0] % TitlePalettes.Length];
+    }
+
+    private static readonly (string BackgroundA, string BackgroundB, string Accent, string Line, string Text)[] TitlePalettes =
         {
             ("#1d3b53", "#0f1f2e", "#e6b450", "#d7dce2", "#f7f3ea"),
             ("#3a2d4f", "#181526", "#8bd3dd", "#f4d35e", "#fbfbff"),
@@ -551,8 +554,31 @@ public class ImageService(ILogger<ImageService> logger, IDirectoryService direct
             ("#40342f", "#1d1714", "#ffd166", "#e9c46a", "#fff8e7"),
         };
 
-        var hash = SHA256.HashData(Encoding.UTF8.GetBytes(title ?? string.Empty));
-        return palettes[hash[0] % palettes.Length];
+    // Legacy GDS titles share the same filename convention as extracted artwork.
+    // Match the four gradient corners, independent of the current series name.
+    internal static bool IsGdsTitleCover(string path)
+    {
+        if (!File.Exists(path)) return false;
+        try
+        {
+            using var image = Image.NewFromFile(path);
+            if (image.Bands < 3 || image.Width < 32 || image.Height < 32) return false;
+            double[] Pixel(double x, double y) => image.Getpoint((int)(x * image.Width), (int)(y * image.Height));
+            var points = new[] { Pixel(.03, .03), Pixel(.97, .97), Pixel(.03, .97), Pixel(.97, .03) };
+            return TitlePalettes.Any(p =>
+            {
+                var start = Convert.FromHexString(p.BackgroundA[1..]);
+                var end = Convert.FromHexString(p.BackgroundB[1..]);
+                for (var i = 0; i < 3; i++)
+                {
+                    var mid = (start[i] + end[i]) / 2.0;
+                    if (Math.Abs(points[0][i] - start[i]) > 6 || Math.Abs(points[1][i] - end[i]) > 6 ||
+                        Math.Abs(points[2][i] - mid) > 6 || Math.Abs(points[3][i] - mid) > 6) return false;
+                }
+                return true;
+            });
+        }
+        catch (Exception ex) when (ex is VipsException or IOException) { return false; }
     }
 
     private static List<string> WrapTitleCoverText(string text, int maxUnitsPerLine, int maxLines)

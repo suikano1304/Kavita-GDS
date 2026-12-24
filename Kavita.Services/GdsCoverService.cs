@@ -47,12 +47,14 @@ public sealed class GdsCoverService(
     {
         _updateEvents.Clear();
 
-        var preserveSeriesCover = TryApplyGdsFolderCover(series, forceUpdate, forceColorScape);
+        var preserveSeriesCover = Preserve(series) || TryApplyGdsFolderCover(series, forceUpdate, forceColorScape);
         series.Volumes ??= [];
 
         var totalVolumes = series.Volumes.Count;
         if (totalVolumes == 0) return Result(false);
 
+        var mixed = series.Volumes.SelectMany(v => v.Chapters ?? []).Any(HasTextCoverSource)
+                    && series.Volumes.SelectMany(v => v.Chapters ?? []).Any(HasMediaCoverSource);
         var volumeIndex = 0;
         var seriesCoverCandidate = new GdsChapterCoverResult(false, GdsCoverPriority.None, null);
         foreach (var volume in series.Volumes)
@@ -63,7 +65,7 @@ public sealed class GdsCoverService(
             foreach (var chapter in volume.Chapters)
             {
                 var chapterCoverResult = UpdateGdsChapterCover(series, chapter, forceUpdate, encodeFormat,
-                    coverImageSize, forceColorScape);
+                    coverImageSize, forceColorScape, mixed);
 
                 UpdateChapterLastModified(chapter, forceUpdate || chapterCoverResult.Updated);
                 volumeCoverCandidate = BestCover(volumeCoverCandidate, chapterCoverResult);
@@ -94,37 +96,10 @@ public sealed class GdsCoverService(
 
     public Task<GdsCoverGenerationResult> ProcessSeriesRepresentativeCoverGen(Series series, bool forceUpdate,
         EncodeFormat encodeFormat, CoverImageSize coverImageSize, bool forceColorScape = false)
-    {
-        _updateEvents.Clear();
+        => ProcessSeriesCoverGen(series, forceUpdate, encodeFormat, coverImageSize, forceColorScape);
 
-        if (TryApplyGdsFolderCover(series, forceUpdate, forceColorScape))
-        {
-            return Task.FromResult(Result(true));
-        }
-
-        series.Volumes ??= [];
-        foreach (var volume in series.Volumes)
-        {
-            volume.Chapters ??= [];
-            foreach (var chapter in volume.Chapters)
-            {
-                var chapterCoverResult = UpdateGdsChapterCover(series, chapter, forceUpdate, encodeFormat,
-                    coverImageSize, forceColorScape);
-
-                UpdateChapterLastModified(chapter, forceUpdate || chapterCoverResult.Updated);
-                if (string.IsNullOrEmpty(chapterCoverResult.CoverImage)) continue;
-
-                UpdateVolumeCoverImage(volume, chapterCoverResult.CoverImage,
-                    chapterCoverResult.Updated || forceUpdate, forceColorScape);
-                UpdateSeriesCoverImage(series, chapterCoverResult.CoverImage,
-                    chapterCoverResult.Updated || forceUpdate, forceColorScape);
-
-                return Task.FromResult(Result(true));
-            }
-        }
-
-        return Task.FromResult(Result(true));
-    }
+    internal static bool Preserve(IGdsCover target) =>
+        target.CoverImageLocked || target.CoverImageFile?.Origin is ImageOrigin.Upload or ImageOrigin.CoversDb or ImageOrigin.KavitaPlus;
 
     private static GdsChapterCoverResult BestCover(GdsChapterCoverResult current, GdsChapterCoverResult candidate)
     {
@@ -134,8 +109,17 @@ public sealed class GdsCoverService(
     }
 
     private GdsChapterCoverResult UpdateGdsChapterCover(Series series, Chapter chapter, bool forceUpdate,
-        EncodeFormat encodeFormat, CoverImageSize coverImageSize, bool forceColorScape)
+        EncodeFormat encodeFormat, CoverImageSize coverImageSize, bool forceColorScape, bool mixed)
     {
+        var existing = chapter.CoverImageFile?.FileName ?? chapter.CoverImage;
+        if (Preserve(chapter))
+            return new GdsChapterCoverResult(false, GdsCoverPriority.Yaml, existing);
+
+        var path = Path.Join(directoryService.CoverImageDirectory, existing);
+        var generated = mixed && ImageService.IsGdsTitleCover(path);
+        if (generated && HasMediaCoverSource(chapter)) forceUpdate = true;
+        if (File.Exists(path)) chapter.CoverImage = existing;
+
         var yamlUpdated = UpdateGdsChapterCoverFromYaml(chapter, forceUpdate, encodeFormat, coverImageSize);
         if (yamlUpdated)
         {
@@ -146,11 +130,17 @@ public sealed class GdsCoverService(
         {
             var mediaUpdated = UpdateGdsChapterCoverFromMediaFiles(chapter, forceUpdate,
                 encodeFormat, coverImageSize, forceColorScape);
-            if (mediaUpdated || !string.IsNullOrEmpty(chapter.CoverImage))
+            if (mediaUpdated || (!generated && File.Exists(path)))
             {
                 return new GdsChapterCoverResult(mediaUpdated, GdsCoverPriority.Media, chapter.CoverImage);
             }
         }
+
+        if (generated && File.Exists(path))
+            return new GdsChapterCoverResult(false, GdsCoverPriority.TextTitle, existing);
+
+        if (mixed && File.Exists(path) && !generated)
+            return new GdsChapterCoverResult(false, GdsCoverPriority.Media, existing);
 
         if (HasTextCoverSource(chapter))
         {
@@ -189,7 +179,7 @@ public sealed class GdsCoverService(
 
     private bool UpdateVolumeCoverImage(Volume? volume, string? coverImage, bool forceUpdate, bool forceColorScape = false)
     {
-        if (volume == null || string.IsNullOrEmpty(coverImage)) return false;
+        if (volume == null || Preserve(volume) || string.IsNullOrEmpty(coverImage)) return false;
 
         if (!cacheHelper.ShouldUpdateCoverImage(
                 directoryService.FileSystem.Path.Join(directoryService.CoverImageDirectory, volume.CoverImage),
@@ -292,7 +282,7 @@ public sealed class GdsCoverService(
     private bool UpdateGdsChapterCoverFromMediaFiles(Chapter chapter, bool forceUpdate, EncodeFormat encodeFormat,
         CoverImageSize coverImageSize, bool forceColorScape)
     {
-        var firstFile = chapter.Files.MinBy(x => x.Chapter);
+        var firstFile = chapter.Files.Where(x => x.Bytes > 0 && x.Format != MangaFormat.Text).MinBy(x => x.Chapter);
         if (firstFile == null) return false;
 
         if (!cacheHelper.ShouldUpdateCoverImage(
@@ -309,7 +299,7 @@ public sealed class GdsCoverService(
             return false;
         }
 
-        foreach (var file in chapter.Files.Where(x => x.Bytes > 0).OrderBy(x => x.Chapter).ThenBy(x => x.FilePath))
+        foreach (var file in chapter.Files.Where(x => x.Bytes > 0 && x.Format != MangaFormat.Text).OrderBy(x => x.Chapter).ThenBy(x => x.FilePath))
         {
             logger.LogDebug("[GdsCoverService] Generating GDS cover image for {File}", file.FilePath);
 
@@ -358,8 +348,8 @@ public sealed class GdsCoverService(
     private bool TryApplyGdsTextTitleCover(Series series, Chapter chapter, bool forceUpdate,
         EncodeFormat encodeFormat, CoverImageSize coverImageSize, bool forceColorScape)
     {
-        var firstFile = chapter.Files.MinBy(x => x.Chapter);
-        if (firstFile?.Format != MangaFormat.Text) return false;
+        var firstFile = chapter.Files.FirstOrDefault(f => f.Format == MangaFormat.Text && f.Bytes > 0);
+        if (firstFile == null) return false;
         if (chapter.CoverImageLocked) return false;
 
         if (!cacheHelper.ShouldUpdateCoverImage(

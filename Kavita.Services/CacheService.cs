@@ -185,18 +185,6 @@ public class CacheService(
             {
                 if (directoryService.Exists(staging)) directoryService.ClearAndDeleteDirectory(staging);
             }
-
-            var files = chapter?.Files.ToList();
-            try
-            {
-                await ExtractChapterFiles(extractPath, files, extractPdfToImages);
-            }
-            catch
-            {
-                // Pages left behind would pass the check above on the next open, serving a partial chapter
-                directoryService.ClearAndDeleteDirectory(extractPath);
-                throw;
-            }
         } finally {
             extractLock.Release();
         }

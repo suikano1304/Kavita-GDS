@@ -222,6 +222,39 @@ public sealed class GdsCoverServiceTests : IDisposable
         Assert.Equal("epub-cover.png", volume.CoverImage);
     }
 
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(false, false)]
+    [InlineData(true, true)]
+    public async Task CachedTitleCannotMaskArtwork(bool sameChapter, bool locked)
+    {
+        var txt = CreateMediaFile("a.txt", MangaFormat.Text, 100);
+        var epub = CreateMediaFile("b.epub", MangaFormat.Epub, 100);
+        var first = CreateChapter(1, "1", txt);
+        var volume = CreateVolume(1, first);
+        if (sameChapter) first.Files.Add(epub);
+        else volume.Chapters.Add(CreateChapter(2, "2", epub));
+        var series = CreateSeries(1, volume);
+        series.CoverImageLocked = locked;
+        series.CoverImage = "manual.png";
+        first.CoverImage = "title.png";
+        using var ramp = NetVips.Image.Xyz(100, 100);
+        using var fraction = (ramp[0] + ramp[1]) / 200.0;
+        using var pixels = fraction.Linear(new double[] { -14, -28, -37 }, new double[] { 29, 59, 83 });
+        using var rgb = pixels.Cast(NetVips.Enums.BandFormat.Uchar);
+        var path = Path.Join(_coverDirectory, "title.png");
+        rgb.WriteToFile(path);
+        Assert.True(ImageService.IsGdsTitleCover(path));
+        _readingItemService.OpenCover(epub.FilePath, MangaFormat.Epub)
+            .Returns(new Kavita.Models.Images.OpenedCover(new Kavita.Models.Images.ImageSource.FromFile(epub.FilePath)));
+        _imageService.WriteCoverThumbnail(epub.FilePath, Arg.Any<string>(), _coverDirectory, EncodeFormat.PNG, CoverImageSize.Default)
+            .Returns("art.png");
+        await _service.ProcessSeriesRepresentativeCoverGen(series, false, EncodeFormat.PNG, CoverImageSize.Default);
+        Assert.Equal(locked ? "manual.png" : "art.png", series.CoverImage);
+        Assert.Equal("art.png", volume.CoverImage);
+        _readingItemService.DidNotReceive().OpenCover(txt.FilePath, MangaFormat.Text);
+    }
+
     private void WriteYamlCover(string fileName, string cover)
     {
         File.WriteAllText(Path.Join(_testDirectory, "kavita.yaml"), $"""

@@ -274,7 +274,7 @@ public class MetadataService(
                     IEnumerable<IGdsCover> covers = series.Volumes.SelectMany(v => v.Chapters.Cast<IGdsCover>()).Concat(series.Volumes).Append(series);
                     foreach (var target in covers)
                     {
-                        if (target.CoverImageLocked || string.IsNullOrWhiteSpace(target.CoverImage)) continue;
+                        if (GdsCoverService.Preserve(target) || string.IsNullOrWhiteSpace(target.CoverImage)) continue;
                         var path = Path.Join(directoryService.CoverImageDirectory, Path.GetFileName(target.CoverImage));
                         if (!File.Exists(path) || (!forceUpdate && imageFileService.HasCoverFile(target) && target.CoverImageFile?.FileName == target.CoverImage)) continue;
                         await imageFileService.SetCoverAsync(target, new ImageSource.FromFile(path),

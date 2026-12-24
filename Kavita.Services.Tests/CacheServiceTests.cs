@@ -68,6 +68,45 @@ public class CacheServiceTests(ITestOutputHelper outputHelper): AbstractDbTest(o
 
     #region Ensure
 
+    [Theory]
+    [InlineData(MangaFormat.Epub, "epub")]
+    [InlineData(MangaFormat.Text, "txt")]
+    [InlineData(MangaFormat.Pdf, "pdf")]
+    public async Task Ensure_ColdAndWarmOpenPublishSingleFile(MangaFormat format, string ext)
+    {
+        var (unitOfWork, context, _) = await CreateDatabase();
+
+        var filesystem = CreateFileSystem();
+        filesystem.AddFile($"{DataDirectory}Test v1.{ext}", new MockFileData("content"));
+        filesystem.AddDirectory($"{CacheDirectory}1/");
+        var ds = new DirectoryService(Substitute.For<ILogger<DirectoryService>>(), filesystem);
+        var cleanupService = new CacheService(_logger, unitOfWork, ds,
+            new ReadingItemService(Substitute.For<IArchiveService>(),
+                Substitute.For<IBookService>(),
+                ds, Substitute.For<ILogger<ReadingItemService>>()),
+            Substitute.For<IBookmarkService>(), Substitute.For<ILocalizationService>(), Substitute.For<IImagePipeline>());
+
+        var s = new SeriesBuilder("Test").Build();
+        var v = new VolumeBuilder("1").Build();
+        var c = new ChapterBuilder("1")
+                .WithFile(new MangaFileBuilder($"{DataDirectory}Test v1.{ext}", format).Build())
+                .Build();
+        v.Chapters.Add(c);
+        s.Volumes.Add(v);
+        s.LibraryId = 1;
+        context.Series.Add(s);
+
+        await context.SaveChangesAsync();
+
+        for (var attempt = 0; attempt < 2; attempt++)
+        {
+            Assert.NotNull(await cleanupService.Ensure(c.Id));
+            var path = filesystem.Path.Join(CacheDirectory, c.Id.ToString());
+            Assert.Equal("content", filesystem.File.ReadAllText(filesystem.Path.Join(path, $"Test v1.{ext}")));
+            Assert.True(filesystem.File.Exists(filesystem.Path.Join(path, ".chapter-complete")));
+        }
+    }
+
     [Fact]
     public async Task Ensure_EmptyExtractionIsRejectedAndNeverCached()
     {
