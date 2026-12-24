@@ -278,9 +278,19 @@ public class MetadataService(
                 if (result.Handled)
                 {
                     IEnumerable<IGdsCover> covers = series.Volumes.SelectMany(v => v.Chapters.Cast<IGdsCover>()).Concat(series.Volumes).Append(series);
+                    // A legacy series filename can belong to a chapter. Reuse the chosen
+                    // row instead of writing a second image kind to the same path.
+                    var artwork = new Dictionary<string, Chapter>(StringComparer.Ordinal);
                     foreach (var target in covers)
                     {
                         if (GdsCoverService.Preserve(target) || string.IsNullOrWhiteSpace(target.CoverImage)) continue;
+                        if (target is Chapter chapter) artwork.TryAdd(target.CoverImage, chapter);
+                        else if (artwork.TryGetValue(target.CoverImage, out var source) && source.CoverImageFile != null)
+                        {
+                            if (!ReferenceEquals(target.CoverImageFile, source.CoverImageFile))
+                                await imageFileService.ShareCoverAsync(target, source, lockBoth: false, commit: false, ct);
+                            continue;
+                        }
                         var path = Path.Join(directoryService.CoverImageDirectory, Path.GetFileName(target.CoverImage));
                         if (!File.Exists(path)) continue;
                         if (!ShouldWriteGdsCover(target, forceUpdate, File.GetLastWriteTimeUtc(path))) continue;

@@ -47,6 +47,28 @@ public class ImageFileServiceTests : AbstractDbTest, IDisposable
     }
 
     [Fact]
+    public async Task SetCover_LegacySharedFilenameDoesNotMoveOrDeleteOtherHolders()
+    {
+        var (service, _, context) = await Setup(EncodeFormat.WEBP);
+        var series = await SeedSeries(context);
+        var chapter = series.Volumes[0].Chapters[0];
+        var row = await AddRow(context, ImageKind.ChapterCover, $"series{series.Id}.webp");
+        Link(chapter, row);
+        Link(series, row);
+        await context.SaveChangesAsync();
+        var original = Path.Join(_covers, row.FileName);
+        var bytes = File.ReadAllBytes(original);
+        await service.SetCoverAsync(chapter, Incoming("rescan.png", 700, 1000),
+            new CoverWrite(ImageOrigin.Scan, Lock: false), commit: false);
+        await context.SaveChangesAsync();
+        service.DeleteReplacedFiles();
+        context.ChangeTracker.Clear();
+        Assert.Equal(bytes, File.ReadAllBytes(original));
+        Assert.Equal(row.Id, (await context.Series.SingleAsync(s => s.Id == series.Id)).CoverImageFileId);
+        Assert.NotEqual(row.Id, (await context.Chapter.SingleAsync(c => c.Id == chapter.Id)).CoverImageFileId);
+    }
+
+    [Fact]
     public async Task SetCover_PngSetting_NameMatchesBytes()
     {
         var (service, _, context) = await Setup(EncodeFormat.PNG);

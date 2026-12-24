@@ -62,7 +62,10 @@ public class ImageFileService(
         var format = policy.Format.ForKind(target.Kind);
         var fileName = target.Stem + format.GetExtension();
 
-        var row = current != null && current.Kind == target.Kind
+        // A migrated chapter may refer to another chapter's row, even to a legacy
+        // series filename. Renaming that row invalidates every other holder.
+        var row = current != null && current.Kind == target.Kind &&
+                  (!SharedKinds.Contains(target.Kind) || Path.GetFileNameWithoutExtension(current.FileName) == target.Stem)
             ? current
             : await unitOfWork.ImageFileRepository.GetByNameAsync(target.Kind, fileName, ct);
         var oldFileName = row?.FileName;
