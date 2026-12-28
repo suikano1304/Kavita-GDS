@@ -7,6 +7,7 @@ using AutoMapper.QueryableExtensions;
 using Kavita.API.Repositories;
 using Kavita.Common.Extensions;
 using Kavita.Database.Extensions;
+using Kavita.Models.Builders;
 using Kavita.Models.DTOs;
 using Kavita.Models.Entities.Enums;
 using Kavita.Models.Entities.User;
@@ -18,11 +19,13 @@ namespace Kavita.Database.Repositories;
 public class AppUserReadingProfileRepository(DataContext context, IMapper mapper): IAppUserReadingProfileRepository
 {
 
-    public Task<AppUserReadingProfile> GetProfileForSeries(int userId, int libraryId, int seriesId,
+    public async Task<AppUserReadingProfile> GetProfileForSeries(int userId, int libraryId, int seriesId,
         int? activeDeviceId = null, bool skipImplicit = false, CancellationToken ct = default)
     {
-        return context.AppUserReadingProfiles
+        return await context.AppUserReadingProfiles
             .Where(rp => rp.AppUserId == userId)
+            .Where(rp => rp.Kind == ReadingProfileKind.Default || rp.SeriesIds.Contains(seriesId) ||
+                         rp.LibraryIds.Contains(libraryId))
             .WhereIf(skipImplicit, rp => rp.Kind != ReadingProfileKind.Implicit)
             .Where(rp => rp.DeviceIds.Count == 0 || activeDeviceId == null || rp.DeviceIds.Contains(activeDeviceId.Value))
             .OrderByDescending(rp => rp.Kind == ReadingProfileKind.Implicit && rp.SeriesIds.Contains(seriesId) && (rp.DeviceIds.Count == 0 || (activeDeviceId != null && rp.DeviceIds.Contains(activeDeviceId.Value))))
@@ -32,7 +35,10 @@ public class AppUserReadingProfileRepository(DataContext context, IMapper mapper
             .ThenByDescending(rp => rp.LibraryIds.Contains(libraryId) && (rp.DeviceIds.Count == 0 || (activeDeviceId != null && rp.DeviceIds.Contains(activeDeviceId.Value))))
             .ThenByDescending(rp => rp.LibraryIds.Contains(libraryId))
             .ThenByDescending(rp => rp.Kind == ReadingProfileKind.Default)
-            .FirstAsync(ct);
+            .FirstOrDefaultAsync(ct)
+            // Legacy accounts may have no default. A read must not create a tracked row.
+            ?? new AppUserReadingProfileBuilder(userId).WithName("Default Profile")
+                .WithKind(ReadingProfileKind.Default).Build();
     }
 
     public Task<List<AppUserReadingProfile>> GetProfilesForLibrary(int userId, int libraryId,

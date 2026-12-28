@@ -2072,4 +2072,73 @@ public class ReadingProfileServiceTest(ITestOutputHelper outputHelper): Abstract
             ["<Id>k__BackingField", "<UserId>k__BackingField"]));
     }
 
+    [Theory]
+    [InlineData("웹툰", LibraryType.GDS, true)]
+    [InlineData(" WebToons ", LibraryType.GDS, true)]
+    [InlineData("Webtoon", LibraryType.GDS, true)]
+    [InlineData("웹툰", LibraryType.Manga, false)]
+    [InlineData("일반", LibraryType.GDS, false)]
+    public async Task WebtoonDefaultIsScopedToTheResponse(string name, LibraryType type, bool webtoon)
+    {
+        var (uow, context, mapper) = await CreateDatabase();
+        var (service, user, library, series) = await Setup(uow, context, mapper);
+        library.Type = type;
+        library.Name = name;
+        await uow.CommitAsync();
+        var dto = await service.GetReadingProfileDtoForSeries(user.Id, library.Id, series.Id, null);
+        Assert.Equal(webtoon ? ReaderMode.Webtoon : ReaderMode.LeftRight, dto.ReaderMode);
+        var saved = await service.GetReadingProfileForSeries(user.Id, library.Id, series.Id, null);
+        Assert.Equal(ReaderMode.LeftRight, saved.ReaderMode);
+        Assert.False(context.ChangeTracker.HasChanges());
+    }
+
+    [Fact]
+    public async Task WebtoonRespectsExplicitProfileAndDevice()
+    {
+        var (uow, context, mapper) = await CreateDatabase();
+        var (service, user, library, series) = await Setup(uow, context, mapper);
+        library.Name = "웹툰";
+        library.Type = LibraryType.GDS;
+        var custom = new AppUserReadingProfileBuilder(user.Id).WithName("Manual").WithLibrary(library).WithDeviceId(1).Build();
+        custom.ReaderMode = ReaderMode.UpDown;
+        context.AppUserReadingProfiles.Add(custom);
+        await uow.CommitAsync();
+        Assert.Equal(ReaderMode.UpDown, (await service.GetReadingProfileDtoForSeries(user.Id, library.Id, series.Id, 1)).ReaderMode);
+        Assert.Equal(ReaderMode.Webtoon, (await service.GetReadingProfileDtoForSeries(user.Id, library.Id, series.Id, 2)).ReaderMode);
+    }
+
+    [Fact]
+    public async Task MissingDefaultDoesNotLeakOtherProfilesOrWriteOnRead()
+    {
+        var (uow, context, mapper) = await CreateDatabase();
+        var (service, user, library, series) = await Setup(uow, context, mapper);
+        context.AppUserReadingProfiles.RemoveRange(context.AppUserReadingProfiles);
+        await uow.CommitAsync();
+        var first = await service.GetReadingProfileForSeries(user.Id, library.Id, series.Id, null);
+        Assert.Equal(ReadingProfileKind.Default, first.Kind);
+        Assert.Equal(user.Id, first.AppUserId);
+        Assert.Empty(context.AppUserReadingProfiles);
+        context.AppUserReadingProfiles.Add(new AppUserReadingProfileBuilder(user.Id).WithName("Unrelated").Build());
+        await uow.CommitAsync();
+        var second = await service.GetReadingProfileForSeries(user.Id, library.Id, series.Id, null);
+        Assert.Equal(ReadingProfileKind.Default, second.Kind);
+        Assert.False(context.ChangeTracker.HasChanges());
+    }
+
+    [Fact]
+    public async Task MissingDefaultCanSaveSeriesSettingsAndPromote()
+    {
+        var (uow, context, mapper) = await CreateDatabase();
+        var (service, user, library, series) = await Setup(uow, context, mapper);
+        context.AppUserReadingProfiles.RemoveRange(context.AppUserReadingProfiles);
+        await uow.CommitAsync();
+        var dto = await service.GetReadingProfileDtoForSeries(user.Id, library.Id, series.Id, null);
+        dto.ReaderMode = ReaderMode.UpDown;
+        var saved = await service.UpdateImplicitReadingProfile(user.Id, library.Id, series.Id, dto, null);
+        Assert.Equal(ReadingProfileKind.Implicit, saved.Kind);
+        await service.UpdateParent(user.Id, library.Id, series.Id, saved, null);
+        var parent = await context.AppUserReadingProfiles.SingleAsync();
+        Assert.Equal(ReadingProfileKind.Default, parent.Kind);
+        Assert.Equal(ReaderMode.UpDown, parent.ReaderMode);
+    }
 }

@@ -31,8 +31,18 @@ public class ReadingProfileService(IUnitOfWork unitOfWork, ILocalizationService 
     public async Task<UserReadingProfileDto> GetReadingProfileDtoForSeries(int userId, int libraryId, int seriesId,
         int? activeDeviceId, bool skipImplicit = false, CancellationToken ct = default)
     {
-        return mapper.Map<UserReadingProfileDto>(await GetReadingProfileForSeries(userId, libraryId, seriesId,
-            activeDeviceId, skipImplicit, ct));
+        var profile = await GetReadingProfileForSeries(userId, libraryId, seriesId, activeDeviceId, skipImplicit, ct);
+        var result = mapper.Map<UserReadingProfileDto>(profile);
+        // Short episodes cannot be detected from three page dimensions. Keep explicit overrides.
+        if (profile.Kind == ReadingProfileKind.Default)
+        {
+            var library = await unitOfWork.LibraryRepository.GetLibraryForIdAsync(libraryId, ct: ct);
+            if (library?.Type == LibraryType.GDS &&
+                (library.Name.Trim() == "웹툰" || library.Name.Trim().Equals("Webtoon", StringComparison.OrdinalIgnoreCase)
+                 || library.Name.Trim().Equals("Webtoons", StringComparison.OrdinalIgnoreCase)))
+                result.ReaderMode = ReaderMode.Webtoon;
+        }
+        return result;
     }
 
     public async Task<UserReadingProfileDto> UpdateParent(int userId, int libraryId, int seriesId,
@@ -54,7 +64,8 @@ public class ReadingProfileService(IUnitOfWork unitOfWork, ILocalizationService 
 
 
         UpdateReaderProfileFields(parentProfile, dto, false);
-        unitOfWork.AppUserReadingProfileRepository.Update(parentProfile);
+        if (parentProfile.Id == 0) unitOfWork.AppUserReadingProfileRepository.Add(parentProfile);
+        else unitOfWork.AppUserReadingProfileRepository.Update(parentProfile);
 
 
         await unitOfWork.CommitAsync(ct);
