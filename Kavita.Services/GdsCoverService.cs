@@ -323,7 +323,7 @@ public sealed class GdsCoverService(
                     _ => string.Empty
                 };
             }
-            catch (Exception ex) when (ex is KavitaException or InvalidDataException or IOException or InvalidOperationException)
+            catch (Exception ex) when (ex is KavitaException or InvalidDataException or IOException or InvalidOperationException or NetVips.VipsException)
             {
                 logger.LogWarning(ex, "[GdsCoverService] Failed to generate GDS cover image for {File}", file.FilePath);
                 continue;
