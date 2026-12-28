@@ -28,7 +28,7 @@ public sealed class GdsCoverService(
     ICacheHelper cacheHelper,
     IReadingItemService readingItemService,
     IDirectoryService directoryService,
-    IImageService imageService)
+    IImageService imageService, HostedServices.GdsCoverPass? pass = null)
     : IGdsCoverService
 {
     private readonly IList<SignalRMessageDto> _updateEvents = new List<SignalRMessageDto>();
@@ -55,6 +55,8 @@ public sealed class GdsCoverService(
 
         var mixed = series.Volumes.SelectMany(v => v.Chapters ?? []).Any(HasTextCoverSource)
                     && series.Volumes.SelectMany(v => v.Chapters ?? []).Any(HasMediaCoverSource);
+        var preview = pass?.Preview == true && !mixed;
+        if (preview && preserveSeriesCover) return Result(true);
         var volumeIndex = 0;
         var seriesCoverCandidate = new GdsChapterCoverResult(false, GdsCoverPriority.None, null);
         foreach (var volume in series.Volumes)
@@ -64,16 +66,20 @@ public sealed class GdsCoverService(
             var volumeCoverCandidate = new GdsChapterCoverResult(false, GdsCoverPriority.None, null);
             foreach (var chapter in volume.Chapters)
             {
+                pass?.Cancellation.ThrowIfCancellationRequested();
+                if (pass != null && pass.Background) pass.Visited.Add(chapter);
                 var chapterCoverResult = UpdateGdsChapterCover(series, chapter, forceUpdate, encodeFormat,
                     coverImageSize, forceColorScape, mixed);
 
                 UpdateChapterLastModified(chapter, forceUpdate || chapterCoverResult.Updated);
                 volumeCoverCandidate = BestCover(volumeCoverCandidate, chapterCoverResult);
                 seriesCoverCandidate = BestCover(seriesCoverCandidate, chapterCoverResult);
+                if (preview && !string.IsNullOrEmpty(seriesCoverCandidate.CoverImage)) break;
             }
 
             if (!string.IsNullOrEmpty(volumeCoverCandidate.CoverImage))
             {
+                if (pass != null && pass.Background) pass.Visited.Add(volume);
                 UpdateVolumeCoverImage(volume, volumeCoverCandidate.CoverImage,
                     volumeCoverCandidate.Updated || forceUpdate, forceColorScape);
             }
@@ -82,6 +88,7 @@ public sealed class GdsCoverService(
                 MessageFactory.CoverUpdateProgressEvent(series.LibraryId, volumeIndex / (float) totalVolumes,
                     ProgressEventType.Started, series.Name));
 
+            if (preview && !string.IsNullOrEmpty(seriesCoverCandidate.CoverImage)) break;
             volumeIndex++;
         }
 
@@ -282,7 +289,7 @@ public sealed class GdsCoverService(
     private bool UpdateGdsChapterCoverFromMediaFiles(Chapter chapter, bool forceUpdate, EncodeFormat encodeFormat,
         CoverImageSize coverImageSize, bool forceColorScape)
     {
-        var firstFile = chapter.Files.Where(x => x.Bytes > 0 && x.Format != MangaFormat.Text).MinBy(x => x.Chapter);
+        var firstFile = chapter.Files.Where(x => CanReadCover(x)).MinBy(x => x.Chapter);
         if (firstFile == null) return false;
 
         if (!cacheHelper.ShouldUpdateCoverImage(
@@ -299,7 +306,7 @@ public sealed class GdsCoverService(
             return false;
         }
 
-        foreach (var file in chapter.Files.Where(x => x.Bytes > 0 && x.Format != MangaFormat.Text).OrderBy(x => x.Chapter).ThenBy(x => x.FilePath))
+        foreach (var file in chapter.Files.Where(x => CanReadCover(x)).OrderBy(x => x.Chapter).ThenBy(x => x.FilePath))
         {
             logger.LogDebug("[GdsCoverService] Generating GDS cover image for {File}", file.FilePath);
 
@@ -335,9 +342,17 @@ public sealed class GdsCoverService(
         return false;
     }
 
+    internal static bool CanReadCover(MangaFile file) =>
+        file.Bytes > 0 && file.Format != MangaFormat.Text &&
+        !EmptyCbz(file.FilePath, file.Format, file.Bytes);
+
+    internal static bool EmptyCbz(string path, MangaFormat format, long bytes) =>
+        format == MangaFormat.Archive && bytes is >= 0 and <= 22 &&
+        string.Equals(Path.GetExtension(path), ".cbz", StringComparison.OrdinalIgnoreCase);
+
     private static bool HasMediaCoverSource(Chapter chapter)
     {
-        return chapter.Files?.Any(file => file.Bytes > 0 && file.Format != MangaFormat.Text) == true;
+        return chapter.Files?.Any(file => CanReadCover(file)) == true;
     }
 
     private static bool HasTextCoverSource(Chapter chapter)

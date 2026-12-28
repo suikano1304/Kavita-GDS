@@ -44,7 +44,7 @@ public class CoverPageCountConcurrencyTests
             await db.MangaFile.ExecuteUpdateAsync(x => x.SetProperty(f => f.Pages, 480));
             await db.Chapter.ExecuteUpdateAsync(x => x.SetProperty(c => c.Pages, 480));
             await db.Volume.ExecuteUpdateAsync(x => x.SetProperty(v => v.Pages, 480));
-            await db.Series.ExecuteUpdateAsync(x => x.SetProperty(s => s.Pages, 480));
+            await db.Series.ExecuteUpdateAsync(x => x.SetProperty(s => s.Pages, 480).SetProperty(s => s.Name, "Newer"));
             Assert.Equal(0, chapter.Pages);
             chapter.CoverImage = volume.CoverImage = series.CoverImage = "new-cover.webp";
             db.Entry(chapter).State = EntityState.Modified;
@@ -58,9 +58,10 @@ public class CoverPageCountConcurrencyTests
             .Returns(_ => FinishSlowCover());
         var events = Substitute.For<IEventHub>();
         events.SendMessageAsync(Arg.Any<string>(), Arg.Any<SignalRMessageDto>(), Arg.Any<bool>(), Arg.Any<CancellationToken>()).Returns(Task.CompletedTask);
+        using var lifetime = new CancellationTokenSource();
         var service = new MetadataService(Substitute.For<IServiceScopeFactory>(), unit, Substitute.For<ILogger<MetadataService>>(),
             events, Substitute.For<ICacheHelper>(), Substitute.For<IReadingItemService>(), Substitute.For<IDirectoryService>(),
-            Substitute.For<IImageFileService>(), covers, Substitute.For<IMediaErrorService>());
+            Substitute.For<IImageFileService>(), covers, Substitute.For<IMediaErrorService>(), new HostedServices.GdsCoverPass { Cancellation = lifetime.Token });
         if (representativeOnly)
             await service.GenerateCoversForSeries(new ServerSettingDto { EncodeMediaAs = EncodeFormat.WEBP }, library.Id, series.Id);
         else
@@ -70,6 +71,7 @@ public class CoverPageCountConcurrencyTests
         Assert.Equal(480, (await db.Chapter.SingleAsync()).Pages);
         Assert.Equal(480, (await db.Volume.SingleAsync()).Pages);
         Assert.Equal(480, (await db.Series.SingleAsync()).Pages);
+        Assert.Equal("Newer", (await db.Series.SingleAsync()).Name);
         Assert.Equal("new-cover.webp", (await db.Chapter.SingleAsync()).CoverImage);
         Assert.Equal("new-cover.webp", (await db.Volume.SingleAsync()).CoverImage);
         Assert.Equal("new-cover.webp", (await db.Series.SingleAsync()).CoverImage);

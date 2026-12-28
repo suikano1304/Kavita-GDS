@@ -1263,6 +1263,9 @@ public class ScannerService(
         return tally;
     }
 
+    internal static bool DeferGdsCovers(IList<ParserInfo> files) =>
+        files.Count > 0 && files.All(f => !f.IsPlaceholder && f.Format == MangaFormat.Archive);
+
     private async Task<ScanTally> ProcessGdsParserInfoByKey(MetadataSettingsDto settings,
         Dictionary<ParsedSeries, IList<ParserInfo>> parsedSeries, IList<ParsedSeries> keysToProcess,
         Library library, bool forceUpdate, DateTime scanStarted)
@@ -1320,7 +1323,27 @@ public class ScannerService(
                 }
                 tally.Add(processResult);
 
-                if (processResult.SeriesId != null)
+                var deferred = false;
+                if (processResult.SeriesId is int id && DeferGdsCovers(pSeries))
+                {
+                    using (var coverScope = scopeFactory.CreateScope())
+                    {
+                        try
+                        {
+                            var queue = coverScope.ServiceProvider.GetService<HostedServices.GdsCoverQueue>();
+                            if (queue != null)
+                            {
+                                queue.Enqueue(library.Id, id);
+                                deferred = true;
+                            }
+                        }
+                        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                        {
+                            logger.LogWarning(ex, "Cannot queue GDS covers, falling back to inline processing");
+                        }
+                    }
+                }
+                if (!deferred && processResult.SeriesId != null)
                 {
                     using var scope = scopeFactory.CreateScope();
                     var scopedMetadataService = scope.ServiceProvider.GetRequiredService<IMetadataService>();

@@ -50,7 +50,7 @@ public class MetadataService(
     IDirectoryService directoryService,
     IImageFileService imageFileService,
     IGdsCoverService gdsCoverService,
-    IMediaErrorService mediaErrorService)
+    IMediaErrorService mediaErrorService, HostedServices.GdsCoverPass? pass = null)
     : IMetadataService
 {
     private readonly List<SignalRMessageDto> _updateEvents = new List<SignalRMessageDto>();
@@ -283,6 +283,7 @@ public class MetadataService(
                     var artwork = new Dictionary<string, Chapter>(StringComparer.Ordinal);
                     foreach (var target in covers)
                     {
+                        if (pass?.Preview == true && target is not Series && !pass.Visited.Contains(target)) continue;
                         if (GdsCoverService.Preserve(target) || string.IsNullOrWhiteSpace(target.CoverImage)) continue;
                         if (target is Chapter chapter) artwork.TryAdd(target.CoverImage, chapter);
                         else if (artwork.TryGetValue(target.CoverImage, out var source) && source.CoverImageFile != null)
@@ -330,6 +331,7 @@ public class MetadataService(
         }
         catch (Exception ex)
         {
+            if (pass?.Background == true) throw;
             logger.LogError(ex, "[MetadataService] There was an exception during cover generation for {SeriesName} ", series.Name);
         }
     }
@@ -649,7 +651,14 @@ public class MetadataService(
                      .Where(e => e.State == EntityState.Modified &&
                                  e.Entity is Chapter or Volume or Series or MangaFile).ToList())
         {
-            entry.Property(nameof(Chapter.Pages)).IsModified = false;
+            if (pass?.Background == true)
+            {
+                // The scanner may have committed newer metadata during slow remote reads.
+                foreach (var property in entry.Properties)
+                    if (property.Metadata.Name is not ("CoverImage" or "CoverImageFileId" or "PrimaryColor" or "SecondaryColor"))
+                        property.IsModified = false;
+            }
+            else entry.Property(nameof(Chapter.Pages)).IsModified = false;
         }
         await unitOfWork.CommitAsync(ct);
     }

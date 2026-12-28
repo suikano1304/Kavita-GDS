@@ -27,6 +27,7 @@ public sealed class GdsCoverServiceTests : IDisposable
     private readonly IImageService _imageService = Substitute.For<IImageService>();
     private readonly IReadingItemService _readingItemService = Substitute.For<IReadingItemService>();
     private readonly GdsCoverService _service;
+    private readonly HostedServices.GdsCoverPass _pass = new();
 
     public GdsCoverServiceTests()
     {
@@ -46,7 +47,7 @@ public sealed class GdsCoverServiceTests : IDisposable
         _unitOfWork.ChapterRepository.Returns(Substitute.For<IChapterRepository>());
 
         _service = new GdsCoverService(_unitOfWork, Substitute.For<ILogger<GdsCoverService>>(), eventHub,
-            new CacheHelper(new FileService(new FileSystem())), _readingItemService, directoryService, _imageService);
+            new CacheHelper(new FileService(new FileSystem())), _readingItemService, directoryService, _imageService, _pass);
     }
 
     [Fact]
@@ -266,6 +267,22 @@ public sealed class GdsCoverServiceTests : IDisposable
         series.CoverImageFile.Format = default(EncodeFormat);
         Assert.False(MetadataService.ShouldWriteGdsCover(series, false, now));
         Assert.True(MetadataService.ShouldWriteGdsCover(series, false, now.AddSeconds(1)));
+    }
+
+    [Fact]
+    public async Task ArchivePreviewOpensOnlyOneOfManyChapters()
+    {
+        var chapters = Enumerable.Range(1, 1001).Select(id => CreateChapter(id, id.ToString(),
+            CreateMediaFile($"{id}.cbz", MangaFormat.Archive, 200))).ToArray();
+        var series = CreateSeries(1, CreateVolume(1, chapters));
+        _readingItemService.OpenCover(Arg.Any<string>(), MangaFormat.Archive)
+            .Returns(call => new Kavita.Models.Images.OpenedCover(new Kavita.Models.Images.ImageSource.FromFile(call.Arg<string>())));
+        _imageService.WriteCoverThumbnail(Arg.Any<string>(), Arg.Any<string>(), _coverDirectory, EncodeFormat.PNG, CoverImageSize.Default)
+            .Returns("art.png");
+        _pass.Preview = true;
+        await _service.ProcessSeriesCoverGen(series, false, EncodeFormat.PNG, CoverImageSize.Default);
+        Assert.Equal("art.png", series.CoverImage);
+        _readingItemService.Received(1).OpenCover(Arg.Any<string>(), MangaFormat.Archive);
     }
 
     private void WriteYamlCover(string fileName, string cover)

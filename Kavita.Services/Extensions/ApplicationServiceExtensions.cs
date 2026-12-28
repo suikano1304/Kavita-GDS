@@ -86,6 +86,13 @@ public static class ApplicationServiceExtensions
         services.AddScoped<IFolderValidationService, FolderValidationService>();
         services.AddScoped<IProcessSeries, ProcessSeries>();
         services.AddScoped<IImageService, ImageService>();
+        services.AddSingleton(sp =>
+        {
+            using var scope = sp.CreateScope();
+            return new GdsCoverQueue(scope.ServiceProvider.GetRequiredService<IDirectoryService>().ConfigDirectory);
+        });
+        services.AddScoped<GdsCoverPass>();
+        services.AddHostedService<GdsCoverWorker>();
         services.AddScoped<IGdsCoverService, GdsCoverService>();
         services.AddScoped<IMetadataService, MetadataService>();
         services.AddScoped<IWordCountAnalyzerService, WordCountAnalyzerService>();

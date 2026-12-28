@@ -1281,7 +1281,7 @@ public class ProcessSeries(
             }
 
             existingFile.Pages = skipExpensiveFileStats
-                ? GetGdsPageCount(info.FullFilePath, info.Format, existingFile.Pages)
+                ? GetGdsPageCount(info.FullFilePath, info.Format, existingFile.Pages, stamp.Bytes)
                 : readingItemService.GetNumberOfPages(info.FullFilePath, info.Format);
             existingFile.Extension = extension;
             existingFile.FileName = Parser.RemoveExtensionIfSupported(existingFile.FilePath);
@@ -1298,7 +1298,7 @@ public class ProcessSeries(
 
         var fileBuilder = new MangaFileBuilder(info.FullFilePath, info.Format,
                 skipExpensiveFileStats
-                    ? GetGdsPageCount(info.FullFilePath, info.Format, 0)
+                    ? GetGdsPageCount(info.FullFilePath, info.Format, 0, stamp.Bytes)
                     : readingItemService.GetNumberOfPages(info.FullFilePath, info.Format))
             .WithExtension(extension)
             .WithBytes(stamp.Bytes);
@@ -1324,8 +1324,9 @@ public class ProcessSeries(
         return !FolderChangeCheck.IsSameWriteTime(file.FileLastWriteTimeUtc.Value, onDisk.LastWriteTimeUtc);
     }
 
-    private int GetGdsPageCount(string filePath, MangaFormat format, int existingPages)
+    private int GetGdsPageCount(string filePath, MangaFormat format, int existingPages, long bytes)
     {
+        if (GdsCoverService.EmptyCbz(filePath, format, bytes)) return 0;
         var isGdsMountPath = IsGdsMountPath(filePath);
         if (isGdsMountPath)
         {
